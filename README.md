@@ -4,58 +4,116 @@ Live site: https://bornaba.com
 
 ## Overview
 
-The portfolio of Seyedborna Boyafraz (Borna Afraz), seen from a window in
-Toronto. The page opens on a real photograph of the skyline, and every project
-is a sign on one of its buildings. Pick a sign to walk up to that building and
-read about the project, or scroll: the window opens, you climb out over the
-roofs, and the day runs from early morning to late night as you go.
+The portfolio of Seyedborna Boyafraz (Borna Afraz). The page opens at a desk in
+Toronto: a MacBook with the portfolio on it, a coffee that steams, and the real
+downtown outside the window. Click the window, or scroll, and you fly out over
+King Street, past the billboards and the neon project signs, and back to the
+desk at the end.
+
+It is the visitor's own time of day out there, and their own weather: 3 am and
+raining in Beijing means a wet night on the page. Everything is 3D and drawn
+live in the browser. The buildings are the City of Toronto's own 3D model of
+downtown.
 
 ## How the page works
 
-- **Window.** The first and last screens are inside the room. Scrolling opens
-  the window, and the last screen closes it again for the contact details.
-- **City.** One photograph, cut into three planes at different distances and
-  drawn by a single WebGL2 shader. The shader moves the planes with true
-  perspective, relights the photo for the time of day, and switches the
-  buildings' own windows on one by one after dark.
-- **Boards.** About, Skills and Latest work are billboards fixed to rooftops.
-- **Signs.** Sign colour shows the kind of project: Project, Pitch, Fun, or
-  Researches/Articles. The filters turn the other buildings' lights off.
+- **MacBook.** The five folders on its desktop open the same content as the
+  rest of the page, for anyone who would rather not go outside.
+- **Window.** Clicking the window flies to the first billboard. The lamp and the
+  mug can be clicked too.
+- **Scrolling.** The camera rests at each board and each sign. Let go between
+  two of them and it flies on to the next.
+- **Time.** The sun and moon stand where they stand for the visitor, and light
+  the streets and the desk from there. Trees follow the visitor's season.
+- **Weather.** `/api/weather` asks [Open-Meteo](https://open-meteo.com/) for
+  the weather at the visitor's place, which comes from Vercel's location headers
+  if they agree with the visitor's clock, and otherwise from the main city of
+  their time zone. Only a place rounded to about 10 km is sent, and nothing is
+  stored.
+- **City.** Cars, streetcars and people follow the streets and stop at the
+  lights. Fewer are out late at night, umbrellas open in the rain, and coats go
+  on in the cold.
+- **Boards.** About, Skills and Latest work stand on rooftops and on a wall at
+  King and Spadina. Their text is ordinary HTML, bent to fit the picture, so it
+  can be selected, searched and read aloud.
+- **Signs.** Every project has a neon sign on King Street. Its colour shows the
+  kind of project: Project, Pitch, Fun, or Researches/Articles. A filter
+  switches the other signs off and goes to the first one that stays lit.
 - **Links.** Each project has its own address, such as `/#project-safewalk`.
-- **Fallbacks.** Without WebGL2 the still photo is shown behind the same
-  content, every project is also in a plain list, and camera movement is
-  removed under `prefers-reduced-motion`.
+- **Fallbacks.** Without WebGL2 or JavaScript, the same content is an ordinary
+  page in front of a still picture. With `prefers-reduced-motion` the camera
+  moves straight from stop to stop. On slow machines the picture drops
+  resolution to stay smooth.
 
 ## Tech stack
 
 - Next.js 14 (App Router), React 18, TypeScript
-- WebGL2, with no 3D or animation library
+- three.js, loaded after the page itself
 - Plain CSS in `app/globals.css`
 - Bungee and Overpass, through `next/font`
+- Blender, run from Python, to model the desk and bake its light
 - Vercel
 
 ## Project structure
 
 - `app/`: page, layout, fonts and global styles.
-- `components/city/`
-  - `City.tsx`: the page content and the animation loop.
-  - `shots.ts`: where the camera is, and what time it is, at each scroll
+- `components/scene/`
+  - `Portfolio.tsx`: the page content and its state.
+  - `Laptop.tsx`, `copy.tsx`, `ProjectPanel.tsx`: the MacBook's desktop, the
+    shared texts, and the project details.
+  - `run.ts`: the animation loop, scrolling, clicking and placing the text.
+  - `tour.ts`: where the camera is, and what time it is, at each scroll
     position.
-  - `renderer.ts`: the shader.
-  - `signs.ts`: paints the project signs and the name in the sky.
-  - `Room.tsx`, `ProjectPanel.tsx`: the window, and the project details.
-- `lib/city.ts`: building outlines, sign positions, camera maths and the
-  colours of the day.
+  - `stage.ts`: draws one frame from the desk and the city.
+  - `sky/`: the visitor's time and weather (`now.ts`), the light that follows
+    from them, the atmosphere and the clouds.
+  - `desk.ts`, `coffee.ts`: the room, the light in it, the coffee and steam.
+  - `boards.ts`: billboards and neon signs.
+  - `film.ts`: focus, contact shadows, drops on the glass, glow and tone curve.
+  - `print.ts`: prints the page's own boards on the billboards.
+  - `city/`: air, building facades and roofs, ground, rain and snow, and
+    everything that moves.
 - `lib/cityProjects.ts`: merges GitHub repositories with
-  `lib/manualProjects.ts` and gives each project a building.
+  `lib/manualProjects.ts`.
+- `lib/signSites.ts`: places on King Street where a sign can hang (generated).
+- `lib/zones.ts`: where each time zone's main city lies (generated).
 - `lib/github.ts`, `lib/projectCategory.ts`: GitHub fetching and categories.
-- `public/city/`: the photo planes and light maps.
+- `public/scene/`: the packed models, light maps and textures (generated).
+- `3d/tools/`: the scripts that make them.
+
+## Trying other times and weather
+
+Add these to the address, alone or together:
+
+- `?at=15:30`, or a full date such as `?at=2026-07-01T20:15`
+- `?sky=clear`, `partly`, `cloudy`, `fog`, `drizzle`, `rain`, `storm`, `snow`
+  or `frost`
+- `?tz=Asia/Shanghai` for the time and weather of another time zone
+
+For example: `http://localhost:3000/?at=21:00&sky=rain`
 
 ## Adding a project
 
-New public repositories appear by themselves and take the next free building.
-To choose the building, add the project to `HOME_SLOT` in
-`lib/cityProjects.ts`; to set its category, use `lib/projectCategory.ts`.
+New public repositories appear by themselves and take the next sign along King
+Street. To set the category, use `lib/projectCategory.ts`.
+
+## Changing the 3D models
+
+This is only needed to change the desk or the city itself. The source files are
+about 3 GB, so they are not in the repository; they go in
+`3d/downloads.nosync/`. The scripts run with Blender as a Python module
+(`bpy` 5.0.1), installed in `3d/blender.nosync/`. Each script explains itself at
+the top.
+
+- Desk: `room.py preview` for a quick look, then `room_bake.py` to bake the
+  light and write `public/scene/desk/`.
+- City: `massing.py`, `export_city.py`, `export_web.py`, `life.py`, then
+  `signs.py`.
+- Clouds and time zones: `sky.py`.
+- Textures and props: `fetch_assets.py`.
+
+After changing the opening view, take the `public/scene/still-*.webp` pictures
+again (day, dusk and night, wide and tall): they are shown while the city loads.
 
 ## Environment variables
 
@@ -72,9 +130,12 @@ npm run dev
 
 ## Credits
 
-Photograph of Toronto by Zia Syed on
-[Unsplash](https://unsplash.com/photos/gOq27RHoL3s), published under CC0 on
-Wikimedia Commons. The bank logos were removed and the sky was extended.
+- City model: City of Toronto 3D Massing. Contains information licensed under
+  the [Open Government Licence – Toronto](https://open.toronto.ca/open-data-license/).
+- Textures, plant and lamp: [Poly Haven](https://polyhaven.com), CC0.
+- Weather: [Open-Meteo.com](https://open-meteo.com/), CC BY 4.0.
+- Sky: after S. Hillaire, "A Scalable and Production Ready Sky and Atmosphere
+  Rendering Technique" (2020).
 
 ## License
 

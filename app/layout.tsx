@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { FIRST } from "@/components/scene/sky/first";
 import { signFont, textFont } from "./fonts";
 import "./globals.css";
 
@@ -41,18 +42,6 @@ export const metadata: Metadata = {
   },
 };
 
-/** Without JavaScript the page is the still photo with everything stacked on it. */
-const NO_SCRIPT = `
-  .room { position: absolute; height: 100vh; }
-  .room-blind { display: none; }
-  .scene, .contact { height: auto; margin: 0; padding: 40px 5vw; }
-  .scene-home { height: 100vh; }
-  .board { margin: auto; }
-  .contact { background: var(--ink); }
-  .contact-text { height: auto; margin: 0; }
-  .scene-projects { display: none; }
-`;
-
 export const viewport: Viewport = { themeColor: "#12141f" };
 
 export default function RootLayout({
@@ -67,10 +56,8 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body>
+        <script dangerouslySetInnerHTML={{ __html: FIRST }} />
         {children}
-        <noscript>
-          <style>{NO_SCRIPT}</style>
-        </noscript>
       </body>
     </html>
   );

@@ -1,4 +1,4 @@
-import City from "@/components/city/City";
+import Portfolio from "@/components/scene/Portfolio";
 import { buildCityProjects, getLatestProject } from "@/lib/cityProjects";
 import type { ProjectData } from "@/lib/github";
 import { getProjects } from "@/lib/projects";
@@ -17,7 +17,7 @@ export default async function Home() {
   const projects = buildCityProjects(repos);
 
   return (
-    <City
+    <Portfolio
       projects={projects}
       latest={getLatestProject(projects)}
       signFont={signFont.style.fontFamily}

@@ -1,27 +1,12 @@
-/* Colors come from the photo: the maroon apartment block on the left,
-   tungsten office light, and the night sky. */
+/* Colors come from the room and the street: the maroon desktop, tungsten
+   light, and the night sky. */
 :root {
   --maroon: #3d1423;
   --maroon-deep: #250a15;
   --tungsten: #ffb81c;
   --ink: #12141f;
   --paper: #f3f6fb;
-  --sky: #b9c9d8;
   --sign: var(--tungsten);
-
-  /* the window opening, until City.tsx measures it */
-  --ot: max(62px, 8.5vh);
-  --ol: max(36px, 5.5vw);
-  --ow: calc(100vw - 2 * var(--ol));
-  --oh: calc(100vh - var(--ot) - max(168px, 22.5vh));
-}
-
-@media (max-aspect-ratio: 9/10) {
-  :root {
-    --ot: 66px;
-    --ol: 18px;
-    --oh: calc(100svh - 66px - max(236px, 32svh));
-  }
 }
 
 *,
@@ -31,16 +16,19 @@
 }
 
 html {
-  scroll-behavior: smooth;
-  background: var(--maroon);
+  background: var(--ink);
   -webkit-text-size-adjust: 100%;
 }
 
-html.panel-open {
+html.flat {
+  scroll-behavior: smooth;
+}
+
+html:is(.panel-open, .at-laptop) {
   overflow: hidden;
 }
 
-html.over-building {
+html.can-click {
   cursor: pointer;
 }
 
@@ -94,6 +82,11 @@ button {
   outline-offset: 3px;
 }
 
+/* the page moves the focus itself at times; only show it to people who use it */
+.live:not(.keys) :focus-visible {
+  outline: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -111,21 +104,41 @@ button {
   inset: 0 0 auto;
   height: 100vh;
   height: 100lvh;
-  background: var(--sky) url("/city/toronto.webp") center / cover;
+  /* the same view as the first frame, so the live one can take over unseen;
+     the picture sees a little more above and below than most screens need */
+  background: var(--ink) url("/scene/still-day.webp") center / auto 109.27%;
 }
 
-.ready:not(.flat) .stage {
-  background: var(--ink);
+.at-dusk .stage {
+  background-image: url("/scene/still-dusk.webp");
+}
+
+.at-night .stage {
+  background-image: url("/scene/still-night.webp");
+}
+
+@media (max-aspect-ratio: 144/100) {
+  .stage {
+    background-size: auto 100%;
+  }
+}
+
+@media (min-aspect-ratio: 238/100) {
+  .stage {
+    background-size: cover;
+  }
 }
 
 .stage canvas {
   display: block;
   width: 100%;
   height: 100%;
+  opacity: 0;
+  transition: opacity 0.5s;
 }
 
-.flat .stage canvas {
-  display: none;
+.ready .stage canvas {
+  opacity: 1;
 }
 
 main {
@@ -133,26 +146,21 @@ main {
   pointer-events: none;
 }
 
-main :is(a, button, .board, .contact-text) {
+main :is(a, button, .board, .screen, .contact-text) {
   pointer-events: auto;
 }
 
 .scene {
-  height: 210vh;
+  height: 170vh;
 }
 
 .scene-home {
-  height: 200vh;
+  height: 150vh;
 }
 
+/* a third of a screen of scrolling for every sign */
 .scene-projects {
-  height: 230vh;
-}
-
-@media (max-aspect-ratio: 9/10) {
-  .scene-projects {
-    height: 380vh;
-  }
+  height: calc((var(--signs) - 1) * 34vh + 115vh);
 }
 
 /* ------------------------------------------------------------------- bar */
@@ -206,237 +214,363 @@ main :is(a, button, .board, .contact-text) {
   color: var(--ink);
 }
 
-/* ------------------------------------------------------------------ room */
+/* ---------------------------------------------------------------- laptop */
 
-.room {
-  position: fixed;
-  z-index: 3;
-  inset: 0;
-  pointer-events: none;
-  transform-origin: calc(var(--ol) + var(--ow) / 2) calc(var(--ot) + var(--oh) / 2);
-  transform: scale(var(--zoom, 1));
-  opacity: var(--fade, 1);
-}
-
-.room-wall {
-  --x0: calc(60vmax + var(--ol));
-  --x1: calc(60vmax + var(--ol) + var(--ow));
-  --y0: calc(60vmax + var(--ot));
-  --y1: calc(60vmax + var(--ot) + var(--oh));
-  position: absolute;
-  inset: -60vmax;
-  background:
-    radial-gradient(
-      90vmax 70vmax at 78% 74%,
-      rgb(255 170 70 / calc(var(--night, 0) * 0.34)),
-      transparent 70%
-    ),
-    linear-gradient(rgb(10 4 10 / calc(var(--night, 0) * 0.5)), rgb(10 4 10 / calc(var(--night, 0) * 0.5))),
-    linear-gradient(to bottom, #35111e, #471828 56%, #32101c);
-  clip-path: polygon(
-    evenodd,
-    0 0,
-    100% 0,
-    100% 100%,
-    0 100%,
-    0 0,
-    var(--x0) var(--y0),
-    var(--x1) var(--y0),
-    var(--x1) var(--y1),
-    var(--x0) var(--y1),
-    var(--x0) var(--y0)
-  );
-}
-
-.room-opening {
-  --trim: clamp(12px, 1.5vw, 22px);
-  --paint-lit: color-mix(in srgb, #f2f4f6, #b79f8b calc(var(--night, 0) * 100%));
-  --paint: color-mix(in srgb, #d5dade, #927c6e calc(var(--night, 0) * 100%));
-  --paint-shade: color-mix(in srgb, #a3adb7, #57484b calc(var(--night, 0) * 100%));
-  position: absolute;
-  left: var(--ol);
-  top: var(--ot);
-  width: var(--ow);
-  height: var(--oh);
-}
-
-.room-frame {
-  position: absolute;
-  inset: calc(var(--trim) * -1);
-  border: var(--trim) solid;
-  border-color: var(--paint-shade) var(--paint) var(--paint-lit) var(--paint);
-  box-shadow:
-    0 0 0 1px rgb(0 0 0 / 0.35),
-    0 18px 40px rgb(0 0 0 / 0.45),
-    inset 0 0 0 1px rgb(0 0 0 / 0.4),
-    inset 0 14px 26px -10px rgb(0 0 0 / 0.55);
-}
-
-/* clips the open window to what you could see through the frame */
-.room-swing {
-  position: absolute;
-  inset: 0;
+.screen {
+  position: relative;
+  width: 840px;
+  height: 543px;
   overflow: hidden;
-  perspective: 1500px;
-  perspective-origin: 40% 46%;
+  border-radius: 12px 12px 0 0;
+  background: var(--maroon);
+  color: #fff;
 }
 
-.room-sash {
-  --w: clamp(10px, 1.1vw, 17px);
-  position: absolute;
-  inset: 0;
-  border: var(--w) solid;
-  border-color: var(--paint-shade) var(--paint) var(--paint-lit) var(--paint);
-  box-shadow:
-    inset 0 0 0 1px rgb(0 0 0 / 0.35),
-    0 0 0 1px rgb(0 0 0 / 0.3);
-  background: linear-gradient(
-    112deg,
-    rgb(255 255 255 / 0.13) 0 13%,
-    transparent 13% 18%,
-    rgb(255 255 255 / 0.08) 18% 21%,
-    transparent 21%
-  );
-  transform-origin: left;
-  transform: rotateY(calc(var(--open, 0) * 94deg));
-}
-
-/* handle */
-.room-sash i {
-  position: absolute;
-  top: 52%;
-  right: calc(var(--w) * -0.75);
-  width: calc(var(--w) * 0.5);
-  height: 58px;
-  border-radius: 4px;
-  background: linear-gradient(to right, #6f7681, #c9ced6 45%, #5d636d);
-}
-
-.room-blind {
-  position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(to top, #8a5c00 0 5px, #ffd46c 5px 8px, transparent 8px),
-    radial-gradient(120% 90% at 50% 40%, rgb(255 244 205 / 0.55), transparent 70%),
-    repeating-linear-gradient(to right, rgb(140 90 0 / 0.07) 0 1px, transparent 1px 4px),
-    var(--tungsten);
-  clip-path: inset(0);
-  transition:
-    transform 1.5s cubic-bezier(0.7, 0, 0.2, 1) 0.15s,
-    clip-path 1.5s cubic-bezier(0.7, 0, 0.2, 1) 0.15s;
-}
-
-/* rolls up out of sight behind the top of the frame */
-.ready .room-blind {
-  transform: translateY(-101%);
-  clip-path: inset(100% 0 0 0);
-}
-
-.room-ledge {
-  position: absolute;
-  left: calc(var(--ol) - 42px);
-  top: calc(var(--ot) + var(--oh) + clamp(12px, 1.5vw, 22px));
-  width: calc(var(--ow) + 84px);
-  height: 18px;
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, #fbfcfd, #c2a892 calc(var(--night, 0) * 100%)) 0 7px,
-    color-mix(in srgb, #c3cad1, #6f5c55 calc(var(--night, 0) * 100%)) 7px
-  );
-  box-shadow: 0 16px 22px rgb(0 0 0 / 0.4);
-}
-
-.room-below {
-  position: absolute;
-  left: var(--ol);
-  top: calc(var(--ot) + var(--oh) + clamp(12px, 1.5vw, 22px) + 18px);
-  width: var(--ow);
-  bottom: 0;
-  display: grid;
-  align-items: center;
-}
-
-.below-day {
-  display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 12px clamp(28px, 6vw, 110px);
-  align-items: start;
-}
-
-.below-day .lead {
-  font-size: clamp(18px, 1.55vw, 24px);
-  line-height: 1.42;
-  font-weight: 700;
-  text-wrap: pretty;
-}
-
-.below-day .hint {
-  max-width: 44ch;
-  color: #e9cdd6;
-  text-wrap: pretty;
-}
-
-.below-night {
-  display: none;
-  justify-content: space-between;
-  gap: 24px;
-  font-size: 16px;
-  color: #e9cdd6;
-}
-
-.below-night a {
-  pointer-events: auto;
-}
-
-[data-night="1"] .below-day {
-  display: none;
-}
-
-[data-night="1"] .below-night {
-  display: flex;
-}
-
-/* ---------------------------------------------------------------- boards */
-
-.live .board {
+/* everything laid over the 3D picture is bent to fit by run.ts */
+.live :is(.screen, .note, .board, .contact-text) {
   position: fixed;
   z-index: 2;
   top: 0;
   left: 0;
-  transform-origin: 50% 100%;
+  margin: 0;
+  transform-origin: 0 0;
   visibility: hidden;
 }
 
-/* steel legs standing on the roof below */
-.posts {
-  position: absolute;
-  z-index: -1;
-  top: 100%;
-  left: 5%;
-  right: 5%;
-  height: 46px;
+.screen-bar {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  border-top: 9px solid #262a38;
+  height: 30px;
+  padding: 0 16px;
+  background: var(--maroon-deep);
+  font-size: 15px;
+  line-height: 1;
 }
 
-.posts i {
-  width: 9px;
-  background: #262a38;
+.screen-bar button {
+  padding: 6px 0;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
+
+.screen h1 {
+  margin: 38px 44px 0;
+  font-family: var(--font-sign), Impact, sans-serif;
+  font-size: 112px;
+  font-weight: 400;
+  line-height: 0.88;
+  color: var(--tungsten);
+}
+
+.screen h1 span {
+  display: block;
+}
+
+.lead {
+  margin: 22px 44px 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.34;
+}
+
+/* a window covers the desktop: nothing should peek out from behind it */
+.screen :is(h1, .lead, .files) {
+  transition: opacity 0.16s;
+}
+
+.screen[data-open="1"] :is(h1, .lead, .files) {
+  opacity: 0;
+}
+
+.files {
+  position: absolute;
+  right: 30px;
+  bottom: 22px;
+  left: 30px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.files button {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 4px 8px;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.files button:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.files svg {
+  width: 84px;
+}
+
+.window {
+  position: absolute;
+  inset: 44px 40px 24px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 22px 60px rgb(0 0 0 / 0.55);
+  transform-origin: var(--from) 110%;
+  animation: window-in 0.34s cubic-bezier(0.2, 0.9, 0.3, 1) 0.12s backwards;
+}
+
+/* these two have less to say */
+.window:is(.window-latest, .window-contact) {
+  height: fit-content;
+  margin-block: auto;
+}
+
+.window.closing {
+  animation: window-in 0.2s cubic-bezier(0.5, 0, 0.9, 0.5) reverse forwards;
+  pointer-events: none;
+}
+
+@keyframes window-in {
+  from {
+    transform: scale(0.12);
+    opacity: 0;
+  }
+}
+
+.window-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  background: #d5dae4;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.window-bar :is(button, i) {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+
+.window-bar button::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+.window-bar i:nth-of-type(1) {
+  background: #febc2e;
+}
+
+.window-bar i:nth-of-type(2) {
+  background: #28c840;
+}
+
+.window-bar span {
+  margin: 0 auto;
+  translate: -25px 0;
+}
+
+.window-body {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: rgb(128 136 160 / 0.7) transparent;
+  scrollbar-width: thin;
+  padding: 26px 30px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.window h2 {
+  font-size: 30px;
+  line-height: 1.02;
+}
+
+.window p + p {
+  margin-top: 12px;
+}
+
+.window-about .window-body {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  gap: 28px;
+  padding: 0 28px 0 0;
+}
+
+.window-about .window-body > div:last-child {
+  align-self: center;
+  padding: 20px 0;
+}
+
+.window-about h2 {
+  margin-bottom: 14px;
+  color: #a3123f;
+}
+
+.window-photo {
+  position: relative;
+}
+
+.window-photo img {
+  object-fit: cover;
+  object-position: 42% 60%;
+}
+
+.window-skills {
+  background: #1a0c12;
+}
+
+.window-skills .window-body {
+  display: grid;
+  padding: 0;
+}
+
+.window-skills .skills {
+  display: grid;
+}
+
+.window-skills .skills li {
+  padding: 0 30px;
+}
+
+.window-skills h3 {
+  font-size: 34px;
+}
+
+.window-latest {
+  background: #0b0c14;
+  color: #fff;
+}
+
+.window-latest h2 {
+  margin: 10px 0 14px;
+  color: var(--tungsten);
+  font-size: 44px;
+}
+
+.window-projects {
+  background: var(--ink);
+  color: #fff;
+}
+
+.window-projects .filters button {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 14px;
+}
+
+.window-projects .index-list {
+  margin-top: 12px;
+}
+
+.window-projects .index-list li {
+  grid-template-columns: 14px minmax(0, 1fr) 150px 150px;
+  gap: 4px 14px;
+  min-height: 42px;
+  padding: 6px 0;
+}
+
+.window-projects .index-list i {
+  width: 12px;
+  height: 17px;
+}
+
+.window-projects .index-title {
+  font-size: 17px;
+}
+
+.window-projects :is(.index-type, .index-date) {
+  font-size: 14px;
+}
+
+.window-contact p {
+  margin-top: 14px;
+}
+
+.window-contact .contact-mail {
+  margin-top: 18px;
+}
+
+.window-contact .contact-links {
+  margin-top: 12px;
+}
+
+/* ------------------------------------------------------------------ note */
+
+.note {
+  width: 200px;
+  height: 200px;
+  padding: 18px;
+  background: #ffd84d;
+  color: #1d1602;
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.05;
+  text-align: left;
+}
+
+html:not(.live) .note {
+  display: none;
+}
+
+.by-hand {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .by-mouse {
+    display: none;
+  }
+
+  .by-hand {
+    display: inline;
+  }
+}
+
+.tip {
+  position: fixed;
+  z-index: 12;
+  top: 0;
+  left: 0;
+  padding: 8px 12px 6px;
+  background: var(--ink);
+  font-weight: 700;
+  line-height: 1.1;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tip[data-on="1"] {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------- boards */
 
 .board-about {
   display: grid;
   grid-template-columns: 0.72fr 1fr;
-  width: min(1000px, 82vw);
+  width: clamp(560px, 62vw, 1060px);
   background: var(--paper);
   color: var(--ink);
-  outline: 9px solid #262a38;
 }
 
 .about-photo {
   position: relative;
-  min-height: 380px;
+  min-height: 420px;
 }
 
 .about-photo img {
@@ -448,67 +582,67 @@ main :is(a, button, .board, .contact-text) {
   display: grid;
   gap: 16px;
   align-content: center;
-  padding: clamp(22px, 2.8vw, 42px);
+  padding: clamp(22px, 2.6vw, 40px);
 }
 
 .about-text h2 {
-  font-size: clamp(24px, 2.75vw, 40px);
+  font-size: clamp(24px, 2.6vw, 38px);
   line-height: 1.02;
   color: #a3123f;
 }
 
-.board-skills ul {
-  width: var(--skill-w, 100%);
+.board-skills {
+  width: clamp(540px, 60vw, 1040px);
+  background: #1a0c12;
 }
 
-/* every row covers two floors of the brick building */
-.board-skills li {
+.skills li {
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 8px;
-  height: var(--skill-row, 150px);
-  padding: 0 clamp(16px, 2.6vw, 40px);
-  background: rgb(26 12 18 / 0.9);
-  border-top: 3px solid #cfd5dd;
 }
 
-.board-skills li:nth-child(2) {
-  background: rgb(26 12 18 / 0.82);
+.board-skills li {
+  padding: 22px clamp(18px, 2.4vw, 38px) 20px;
 }
 
-.board-skills h3 {
-  color: #fff;
-  font-size: min(calc(var(--skill-w, 900px) / 16), calc(var(--skill-row, 150px) * 0.42));
+.skills li + li {
+  border-top: 3px solid #58313f;
+}
+
+.skills h3 {
+  font-size: clamp(27px, 4vw, 56px);
   white-space: nowrap;
 }
 
-.board-skills li:nth-child(1) h3 {
+.skills li:nth-child(1) h3 {
   color: var(--tungsten);
 }
-.board-skills li:nth-child(2) h3 {
+
+.skills li:nth-child(2) h3 {
   color: #8fd0ff;
 }
-.board-skills li:nth-child(3) h3 {
+
+.skills li:nth-child(3) h3 {
   color: #ff76b0;
 }
-.board-skills li:nth-child(4) h3 {
+
+.skills li:nth-child(4) h3 {
   color: #5feaae;
 }
 
-.board-skills p {
+.skills p {
   color: #e6e9f2;
   line-height: 1.3;
 }
 
 .board-latest {
-  width: min(900px, 80vw);
+  width: clamp(540px, 60vw, 1020px);
   padding: clamp(22px, 3vw, 44px);
   background:
     radial-gradient(circle, rgb(255 255 255 / 0.055) 1px, transparent 1.4px) 0 0 / 6px 6px,
     #0b0c14;
-  outline: 9px solid #262a38;
-  box-shadow: 0 0 90px color-mix(in srgb, var(--sign), transparent 62%);
 }
 
 .latest-kicker {
@@ -518,7 +652,7 @@ main :is(a, button, .board, .contact-text) {
 .board-latest h2 {
   margin: 12px 0 18px;
   color: var(--sign);
-  font-size: clamp(30px, 5vw, 68px);
+  font-size: clamp(30px, 4.6vw, 64px);
   line-height: 0.98;
   text-shadow: 0 0 34px color-mix(in srgb, var(--sign), transparent 45%);
 }
@@ -558,19 +692,41 @@ main :is(a, button, .board, .contact-text) {
   left: 0;
 }
 
+html:not(.live) .signs {
+  display: none;
+}
+
 .sign-link:focus-visible {
   outline-color: #fff;
 }
 
 .hoarding {
-  position: sticky;
-  top: calc(100vh - 78px);
+  position: fixed;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   align-items: center;
   gap: 14px 30px;
   min-height: 78px;
   padding: 14px 22px;
   background: var(--ink);
+}
+
+/* only there while you are on the street with the signs */
+.live .hoarding {
+  transform: translateY(101%);
+  visibility: hidden;
+  transition:
+    transform 0.35s cubic-bezier(0.3, 0, 0.2, 1),
+    visibility 0s 0.35s;
+}
+
+.live.on-street .hoarding {
+  transform: none;
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 .hoarding h2 {
@@ -616,7 +772,7 @@ main :is(a, button, .board, .contact-text) {
   position: fixed;
   z-index: 12;
   left: 50%;
-  bottom: 22px;
+  bottom: 94px;
   max-width: calc(100vw - 32px);
   padding: 12px 18px 10px;
   color: var(--ink);
@@ -632,10 +788,6 @@ main :is(a, button, .board, .contact-text) {
 .caption[data-on="1"] {
   opacity: 1;
   transform: translate(-50%, 0);
-}
-
-.caption[data-raised="1"] {
-  bottom: 94px;
 }
 
 .caption b {
@@ -682,7 +834,7 @@ main :is(a, button, .board, .contact-text) {
   padding: 12px 0;
 }
 
-/* a lit window for every project */
+/* a lit window for every project, in the colour of its sign */
 .index-list i {
   width: 18px;
   height: 26px;
@@ -721,66 +873,81 @@ main :is(a, button, .board, .contact-text) {
 
 .contact {
   position: relative;
-  z-index: 4;
   height: 100vh;
-  margin-top: 100vh;
 }
 
-.live .contact-text {
-  opacity: var(--glass, 0);
+.live.portrait .contact {
+  height: 100svh;
 }
 
 .contact-text {
-  position: sticky;
-  top: var(--ot);
-  margin-left: calc(var(--ol) + clamp(26px, 5vw, 90px));
-  height: var(--oh);
-  width: min(620px, calc(100vw - 2 * var(--ol) - 52px));
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 16px;
-  text-shadow: 0 1px 12px rgb(8 9 18 / 0.8);
+  gap: 14px;
+  width: 840px;
+  height: 543px;
+  padding: 24px 60px;
+  border-radius: 12px 12px 0 0;
+  background: var(--maroon);
+  font-size: 18px;
+  line-height: 1.45;
 }
 
 .contact-text h2 {
-  font-size: clamp(34px, 5vw, 70px);
-  line-height: 0.96;
+  font-size: 56px;
+  line-height: 0.94;
+  color: var(--tungsten);
 }
 
 .contact-mail {
   align-self: start;
-  margin-top: 6px;
-  padding: 13px 18px 11px;
+  display: inline-block;
+  margin-top: 4px;
+  padding: 12px 16px 10px;
   background: var(--tungsten);
   color: var(--ink);
-  font-size: clamp(18px, 1.9vw, 25px);
+  font-size: 22px;
   font-weight: 800;
   line-height: 1.1;
   text-decoration: none;
-  text-shadow: none;
 }
 
 .contact-mail:hover {
   background: #fff;
 }
 
-.contact-text ul {
+.contact-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 24px;
+  gap: 4px 24px;
   font-weight: 700;
 }
 
-.contact-text li a {
+.contact-links a {
   display: inline-block;
   padding: 6px 0;
   text-decoration-thickness: 2px;
   text-underline-offset: 5px;
 }
 
-.contact-text li a:hover {
+.contact-text .contact-links a:hover {
   color: var(--tungsten);
+}
+
+.contact footer {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 24px;
+  padding: 10px 22px;
+  background: var(--ink);
+  color: #b5bdd6;
+  font-size: 14px;
 }
 
 /* ----------------------------------------------------------------- panel */
@@ -917,6 +1084,77 @@ main :is(a, button, .board, .contact-text) {
   color: #fff;
 }
 
+/* ------------------------------------------------- without the 3D scene */
+
+html:not(.live) :is(.scene, .contact) {
+  height: auto;
+  padding: 80px 20px;
+}
+
+html:not(.live) .scene-home {
+  display: grid;
+  min-height: 100vh;
+  place-items: end center;
+  padding: 80px 12px 0;
+}
+
+/* the list below stands in for the street, and links to it still work */
+html:not(.live) .scene-projects {
+  height: 0;
+  padding: 0;
+}
+
+html:not(.live) .hoarding {
+  display: none;
+}
+
+html:not(.live) section {
+  scroll-margin-top: 46px;
+}
+
+html:not(.live) .board,
+html:not(.live) .contact-text {
+  margin-inline: auto;
+}
+
+html:not(.live) .contact {
+  padding-bottom: 120px;
+}
+
+html:not(.live) .screen {
+  width: min(840px, 100%);
+  height: auto;
+}
+
+html:not(.live) .screen h1 {
+  margin: 28px 5% 0;
+  font-size: clamp(50px, 13vw, 112px);
+}
+
+html:not(.live) .lead {
+  margin: 18px 5% 0;
+  font-size: clamp(18px, 3vw, 27px);
+}
+
+html:not(.live) .files {
+  position: static;
+  padding: 18px 8px 14px;
+}
+
+html:not(.live) .files button {
+  font-size: clamp(14px, 2.6vw, 23px);
+}
+
+html:not(.live) .files svg {
+  width: min(84px, 11vw);
+}
+
+@media (min-width: 1700px) and (min-height: 900px) {
+  .board {
+    font-size: 21px;
+  }
+}
+
 /* ---------------------------------------------------------------- phones */
 
 @media (max-width: 820px) {
@@ -937,6 +1175,10 @@ main :is(a, button, .board, .contact-text) {
   .bar-clock {
     min-width: 0;
     white-space: nowrap;
+  }
+
+  .bar-clock span {
+    display: none;
   }
 
   .bar nav {
@@ -973,7 +1215,6 @@ main :is(a, button, .board, .contact-text) {
   }
 
   .hoarding {
-    top: calc(100svh - 118px);
     flex-direction: column;
     align-items: stretch;
     padding: 14px 0 14px 14px;
@@ -996,13 +1237,9 @@ main :is(a, button, .board, .contact-text) {
     padding-inline: 22px;
   }
 
-  .caption {
+  .caption,
+  .tip {
     display: none;
-  }
-
-  .below-night {
-    flex-wrap: wrap;
-    gap: 4px 20px;
   }
 }
 
@@ -1017,31 +1254,65 @@ main :is(a, button, .board, .contact-text) {
 }
 
 @media (max-aspect-ratio: 9/10) {
-  .below-day {
-    grid-template-columns: 1fr;
+  .stage {
+    background-image: url("/scene/still-day-tall.webp");
+    background-size: cover;
   }
 
-  .below-day .lead {
-    font-size: clamp(16px, 4.3vw, 24px);
-    line-height: 1.36;
+  .at-dusk .stage {
+    background-image: url("/scene/still-dusk-tall.webp");
   }
 
-  .below-day .hint {
-    font-size: 16px;
-    line-height: 1.4;
+  .at-night .stage {
+    background-image: url("/scene/still-night-tall.webp");
+  }
+
+  .screen {
+    width: 620px;
+    height: 401px;
+  }
+
+  .screen h1 {
+    margin: 26px 30px 0;
+    font-size: 84px;
+  }
+
+  .lead {
+    margin: 14px 30px 0;
+    font-size: 26px;
+    line-height: 1.16;
+  }
+
+  .lead span {
+    display: none;
+  }
+
+  .files {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+  }
+
+  .files button {
+    gap: 5px;
+    padding: 6px 2px;
+    font-size: 22px;
+  }
+
+  .files svg {
+    width: 54px;
   }
 
   .board-about {
     grid-template-columns: 1fr;
-    width: min(600px, calc(100vw - 24px));
+    width: min(600px, calc(100vw - 28px));
     font-size: 16px;
-    line-height: 1.45;
-    outline-width: 6px;
+    line-height: 1.42;
   }
 
   .about-photo {
     min-height: 0;
-    aspect-ratio: 16 / 10;
+    aspect-ratio: 16 / 9;
   }
 
   .about-photo img {
@@ -1053,63 +1324,66 @@ main :is(a, button, .board, .contact-text) {
     padding: 18px;
   }
 
-  .board-latest {
-    width: min(640px, calc(100vw - 24px));
-    padding: 22px 18px;
-    outline-width: 6px;
+  .board-skills {
+    width: min(600px, calc(100vw - 28px));
   }
 
   .board-skills li {
     gap: 5px;
-    padding: 0 14px;
+    padding: 16px 16px 14px;
   }
 
-  .board-skills p {
+  .skills h3 {
+    font-size: min(7.4vw, 44px);
+  }
+
+  .skills p {
     font-size: 16px;
+  }
+
+  .board-latest {
+    width: min(600px, calc(100vw - 28px));
+    padding: 22px 18px;
+  }
+
+  /* smaller than the MacBook: the words hang in front of the window instead */
+  .live .contact-text {
+    position: absolute;
+    top: 46px;
+    width: 100%;
+    height: auto;
+    padding: 20px 20px 18px;
+    border-radius: 0;
+    font-size: 16px;
+    line-height: 1.4;
+    gap: 10px;
   }
 
   .contact-text {
-    gap: clamp(8px, var(--oh) * 0.026, 14px);
-    width: calc(100vw - 2 * var(--ol) - 44px);
-    margin-left: calc(var(--ol) + 22px);
-    font-size: clamp(14px, var(--oh) * 0.037, 18px);
-    line-height: 1.4;
+    width: 100%;
+    height: auto;
+    padding: 24px 20px;
   }
 
   .contact-text h2 {
-    font-size: clamp(24px, var(--oh) * 0.066, 48px);
+    font-size: clamp(30px, 9vw, 52px);
   }
 
   .contact-mail {
-    margin-top: 2px;
-    padding: 11px 15px 9px;
-    font-size: clamp(16px, var(--oh) * 0.037, 20px);
+    font-size: 18px;
   }
 
-  /* too small for the glass: pin the text up as a notice over it */
-  .tight .contact-text {
-    top: 58px;
-    justify-content: start;
-    width: calc(100vw - 24px);
-    height: auto;
-    margin-left: 12px;
-    padding: 18px;
-    background: var(--ink);
-    font-size: 16px;
+  .contact footer {
+    padding: 8px 14px;
+    font-size: 12px;
   }
 
-  .tight .below-night {
-    position: absolute;
-    bottom: 14px;
-    left: 18px;
-  }
-
-  /* the project slides up from below, leaving its building in view above */
+  /* the project slides up from below, leaving its sign in view above */
   .panel {
     inset: auto 0 0 0;
     width: 100%;
     height: auto;
-    max-height: 64dvh;
+    max-height: 62dvh;
   }
 
   .panel.leaving {
@@ -1140,31 +1414,25 @@ main :is(a, button, .board, .contact-text) {
     font-size: 16px;
   }
 
-  .contact-text {
-    gap: 10px;
-  }
-
-  .contact-text h2 {
-    font-size: 38px;
-  }
-
   .about-photo {
     min-height: 300px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html {
+  html.flat {
     scroll-behavior: auto;
   }
 
-  .room-blind,
   .caption,
+  .live .hoarding,
+  .screen :is(h1, .lead, .files),
   .panel.leaving {
     transition: none;
   }
 
-  .panel {
+  .panel,
+  .window {
     animation: none;
   }
 }

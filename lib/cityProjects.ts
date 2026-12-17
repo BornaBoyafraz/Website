@@ -12,12 +12,11 @@ import {
 import { getProjectImage } from "./projectImages";
 import { slugifyRepoName } from "./slug";
 import { WORKING_ON_PROJECTS } from "./workingOn";
-import { SIGN_SLOTS } from "./city";
 
 export type CityProject = {
   id: string;
   title: string;
-  /** What the sign on the building says, one string per line. */
+  /** What the sign in the street says, one string per line. */
   sign: string[];
   description: string;
   categories: Category[];
@@ -27,8 +26,6 @@ export type CityProject = {
   thumbnail: string | null;
   language: string | null;
   links: ProjectLink[];
-  /** Sign slot on the skyline, or null once every building is taken. */
-  slot: string | null;
 };
 
 type Dates = { startDate: string; endDate?: string };
@@ -50,24 +47,7 @@ const FIXED_DATES: Record<string, Dates> = {
   aisearchagent: { startDate: "2026-01-01" },
 };
 
-/** Projects that have a building of their own. New ones take a free slot. */
-const HOME_SLOT: Record<string, string> = {
-  foreman: "white-tower",
-  codepulse: "dark-tower",
-  safewalk: "grey-tower",
-  antigen: "glass-condo",
-  drake: "glass-slab",
-  opportunityos: "slab",
-  debtguard: "lit-block",
-  "q-neo": "pale-condo",
-  "loveable-ai-user-growth-pitch": "maroon",
-  "integrating-deep-reinforcement-learning-dynamic-markets": "front-long",
-  "lab-report-humanizer": "brick",
-  "calorie-tracker": "canada-trust",
-  "ai-search-agent": "harbour-a",
-};
-
-/** Shorter wording where the full title would not fit on a building. */
+/** Shorter wording where the full title would not fit on a sign. */
 const SIGN_TEXT: Record<string, string[]> = {
   "integrating-deep-reinforcement-learning-dynamic-markets": ["Deep RL"],
   "loveable-ai-user-growth-pitch": ["Loveable", "Pitch"],
@@ -128,7 +108,7 @@ function defaultLinks(project: ManualProject): ProjectLink[] {
   return links;
 }
 
-type Draft = Omit<CityProject, "slot" | "sign" | "color">;
+type Draft = Omit<CityProject, "sign" | "color">;
 
 function fromManual(project: ManualProject, repo?: ProjectData): Draft {
   return {
@@ -168,10 +148,7 @@ function fromRepo(repo: ProjectData): Draft {
   };
 }
 
-/**
- * Curated projects plus whatever is public on GitHub, newest first, each
- * assigned to a building in the skyline.
- */
+/** Curated projects plus whatever is public on GitHub, newest first. */
 export function buildCityProjects(repos: ProjectData[]): CityProject[] {
   const unfinished = new Set(
     WORKING_ON_PROJECTS.filter((p) => !p.showInProjects).map((p) => key(p.title))
@@ -186,21 +163,12 @@ export function buildCityProjects(repos: ProjectData[]): CityProject[] {
       .map(fromRepo),
   ].sort((a, b) => b.sortDate.localeCompare(a.sortDate));
 
-  const present = new Set(drafts.map((d) => d.id));
-  const reserved = new Set(
-    Object.entries(HOME_SLOT)
-      .filter(([id]) => present.has(id))
-      .map(([, slot]) => slot)
-  );
-  const free = SIGN_SLOTS.map((s) => s.id).filter((id) => !reserved.has(id));
-
   return drafts.map((draft) => ({
     ...draft,
     sign: (SIGN_TEXT[draft.id] ?? splitSign(draft.title)).map((line) =>
       line.toUpperCase()
     ),
     color: CATEGORY_COLOR[draft.categories[0]],
-    slot: HOME_SLOT[draft.id] ?? free.shift() ?? null,
   }));
 }
 

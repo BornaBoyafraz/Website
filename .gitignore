@@ -32,3 +32,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .env*
+
+# 3D source files: large downloads and the Blender install stay on this machine
+# (.nosync also keeps them out of iCloud)
+/3d/downloads.nosync/
+/3d/blender.nosync/
