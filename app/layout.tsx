@@ -1,11 +1,5 @@
-import type { Metadata } from "next";
-import { GeistSans } from "geist/font/sans";
-import { GeistMono } from "geist/font/mono";
-import { ThemeProvider } from "@/components/ThemeProvider";
-import Navbar from "@/components/Navbar";
-import Footer from "@/components/Footer";
-import BackToTop from "@/components/BackToTop";
-import ScrollProgress from "@/components/ScrollProgress";
+import type { Metadata, Viewport } from "next";
+import { signFont, textFont } from "./fonts";
 import "./globals.css";
 
 const SITE_URL = "https://bornaba.com";
@@ -47,6 +41,20 @@ export const metadata: Metadata = {
   },
 };
 
+/** Without JavaScript the page is the still photo with everything stacked on it. */
+const NO_SCRIPT = `
+  .room { position: absolute; height: 100vh; }
+  .room-blind { display: none; }
+  .scene, .contact { height: auto; margin: 0; padding: 40px 5vw; }
+  .scene-home { height: 100vh; }
+  .board { margin: auto; }
+  .contact { background: var(--ink); }
+  .contact-text { height: auto; margin: 0; }
+  .scene-projects { display: none; }
+`;
+
+export const viewport: Viewport = { themeColor: "#12141f" };
+
 export default function RootLayout({
   children,
 }: {
@@ -55,20 +63,14 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${GeistSans.variable} ${GeistMono.variable} dark`}
+      className={`${signFont.variable} ${textFont.variable}`}
       suppressHydrationWarning
     >
-      <body className="antialiased">
-        <ThemeProvider>
-          <ScrollProgress />
-          <div className="grain-overlay" aria-hidden="true" />
-          <div className="relative z-10">
-            <Navbar />
-            <main>{children}</main>
-            <Footer />
-            <BackToTop />
-          </div>
-        </ThemeProvider>
+      <body>
+        {children}
+        <noscript>
+          <style>{NO_SCRIPT}</style>
+        </noscript>
       </body>
     </html>
   );

@@ -11,6 +11,7 @@ export interface GitHubRepo {
   private: boolean;
   fork: boolean;
   archived: boolean;
+  created_at: string;
   updated_at: string;
   pushed_at: string;
 }
@@ -20,6 +21,7 @@ export interface ProjectData {
   description: string;
   html_url: string;
   homepage: string | null;
+  created_at: string;
   pushed_at: string;
   updated_at: string;
   language: string | null;
@@ -126,6 +128,7 @@ export async function fetchAllRepos(username: string): Promise<ProjectData[]> {
       description: repo.description ?? "No description provided on GitHub.",
       html_url: repo.html_url,
       homepage: repo.homepage || null,
+      created_at: repo.created_at,
       pushed_at: repo.pushed_at,
       updated_at: repo.updated_at,
       language: repo.language ?? null,

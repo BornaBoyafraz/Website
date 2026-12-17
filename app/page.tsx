@@ -1,27 +1,27 @@
-import Hero from "@/components/Hero";
-import About from "@/components/About";
-import WorkingOn from "@/components/WorkingOn";
-import Projects from "@/components/Projects";
-import Contact from "@/components/Contact";
+import City from "@/components/city/City";
+import { buildCityProjects, getLatestProject } from "@/lib/cityProjects";
+import type { ProjectData } from "@/lib/github";
 import { getProjects } from "@/lib/projects";
+import { signFont } from "./fonts";
+
+export const revalidate = 3600;
 
 export default async function Home() {
-  let projects: Awaited<ReturnType<typeof getProjects>> = [];
-  let error: string | undefined;
-
+  // If GitHub is unreachable the curated projects still fill the skyline.
+  let repos: ProjectData[] = [];
   try {
-    projects = await getProjects();
-  } catch {
-    error = "Failed to load projects from GitHub.";
+    repos = await getProjects();
+  } catch (error) {
+    console.error("GitHub projects could not be loaded:", error);
   }
+  const projects = buildCityProjects(repos);
 
   return (
-    <>
-      <Hero />
-      <About />
-      <WorkingOn />
-      <Projects initialProjects={projects} error={error} />
-      <Contact />
-    </>
+    <City
+      projects={projects}
+      latest={getLatestProject(projects)}
+      signFont={signFont.style.fontFamily}
+      year={new Date().getFullYear()}
+    />
   );
 }

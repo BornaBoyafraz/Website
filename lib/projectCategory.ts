@@ -9,6 +9,7 @@ export const FILTER_CATEGORIES: Category[] = [
 
 export const CATEGORY_BY_REPO: Record<string, Category> = {
   "AI-Search-Agent": "Project",
+  "lab-report-humanizer": "Project",
   PackMan: "Project",
   Packman: "Project",
   packman: "Project",
@@ -99,27 +100,13 @@ export function getProjectCategories(project: {
 }
 
 /**
- * Per-category accent colors. Harmonized on the near-black canvas so the
- * Projects section reads as a cohesive spectrum rather than one flat blue.
+ * Sign colors, sampled from the lights in the photo of Toronto: tungsten
+ * offices, the CN Tower's magenta band, the green crown on the left, and
+ * fluorescent white.
  */
-export const CATEGORY_ACCENT: Record<Category, string> = {
-  Project: "#2dd4bf", // teal / mint (primary)
-  Pitch: "#f4b740", // amber
-  Fun: "#f472b6", // pink
-  "Researches/Articles": "#a78bfa", // violet
+export const CATEGORY_COLOR: Record<Category, string> = {
+  Project: "#ffb81c",
+  Fun: "#ff4f9a",
+  Pitch: "#45e6a0",
+  "Researches/Articles": "#dfe9ff",
 };
-
-export function getCategoryAccent(category: Category | undefined): string {
-  return (category && CATEGORY_ACCENT[category]) || "#2dd4bf";
-}
-
-/**
- * Section accent hues. Each page section owns one color from the palette so
- * the whole site reads as a cohesive spectrum rather than one flat mint.
- */
-export const SECTION_ACCENT = {
-  about: "#38bdf8", // sky
-  workingOn: "#f4b740", // amber
-  projects: "#2dd4bf", // mint
-  contact: "#a78bfa", // violet
-} as const;
