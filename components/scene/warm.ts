@@ -3,7 +3,13 @@ import * as THREE from "three";
 /** A scene to prepare, and where it will be drawn. */
 export type Job = { scene: THREE.Scene; camera: THREE.Camera; target: THREE.WebGLRenderTarget | null };
 
-const breathe = () => new Promise<void>((done) => setTimeout(done, 0));
+/** Let the browser draw a frame. A message is never held back the way a timer is in a hidden tab. */
+const breathe = () =>
+  new Promise<void>((done) => {
+    const c = new MessageChannel();
+    c.port1.onmessage = () => done();
+    c.port2.postMessage(0);
+  });
 
 /**
  * The first time a surface is drawn, the graphics driver has to translate its
@@ -13,6 +19,13 @@ const breathe = () => new Promise<void>((done) => setTimeout(done, 0));
  */
 export async function warm(renderer: THREE.WebGLRenderer, jobs: Job[], stopped: () => boolean) {
   for (const { scene, camera, target } of jobs) {
+    // nobody is looking: no need to be gentle, and a hidden tab would take its time over every pause
+    if (document.hidden) {
+      renderer.setRenderTarget(target);
+      renderer.compile(scene, camera);
+      renderer.setRenderTarget(null);
+      continue;
+    }
     const things: THREE.Object3D[] = [];
     scene.traverse((o) => {
       if (o instanceof THREE.Mesh && o.visible) things.push(o);
@@ -32,7 +45,8 @@ export async function warm(renderer: THREE.WebGLRenderer, jobs: Job[], stopped: 
       o.visible = true;
       o.layers.enableAll();
       renderer.setRenderTarget(target);
-      await renderer.compileAsync(o, camera, scene); // the whole scene would mean everything in it, hidden or not
+      if (document.hidden) renderer.compile(o, camera, scene);
+      else await renderer.compileAsync(o, camera, scene); // the whole scene would mean everything in it, hidden or not
       if (!stopped()) {
         // drawing a single point makes the driver finish the job
         renderer.autoClear = false;

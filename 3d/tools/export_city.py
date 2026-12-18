@@ -12,7 +12,7 @@ import city
 OUT = HERE + "/../public/scene"; os.makedirs(OUT, exist_ok=True)
 c, s = math.cos(-GRID), math.sin(-GRID)
 ROT = np.array([[c, s], [-s, c]], np.float32)  # row vectors
-WINDOW = np.array([-1264.0, 645.0])
+WINDOW = np.array([-1264.0, 672.0])
 LAT0, LON0 = 43.6426, -79.3871
 
 
@@ -137,7 +137,8 @@ def main():
         to = mid[:2] - WINDOW; d = float(np.hypot(*to)); ahead = to[0] > -60
         # how closely will anyone look at this one?
         core = -1300 < mid[0] < 1000 and 60 < mid[1] < 1000
-        if not ahead and d > 260: continue
+        # behind the window only what is seen on the way home: the blocks west to Strachan
+        if not ahead and (d > 900 or to[1] > 700 or to[1] < -500): continue
         if h < 9 and (mid[1] > 1250 or mid[0] > 1100) : continue
         if h < 14 and (mid[1] > 1700 or mid[0] > 1700 or mid[1] < -800): continue
         tol, minarea, ml = (0.75, 16, 12) if core and d < 1100 else (1.0, 30, 9) if core else (1.6, 60, 5)
@@ -163,7 +164,9 @@ def main():
     walls = np.array(walls); caps = np.array(caps); print(len(pieces), "pieces", len(walls), "walls", len(caps), "cap triangles")
     T = np.concatenate(all_tri).astype(np.float32); x0, y0, w, h = -2100, -1200, 4400, 3500
     H = np.maximum(raster(T, x0, y0, w, h, 1.0), 0); np.save(DL + "/height.npy", H)
-    streets = snap(H, x0, y0)
+    # the streets stay where they are: the route and the signs are fitted to them
+    old = DL + "/packed.pkl"
+    streets = pickle.load(open(old, "rb"))["streets"] if os.path.exists(old) else snap(H, x0, y0)
     pickle.dump(dict(walls=walls, caps=caps, pieces=pieces, land=land, streets=streets, origin=(x0, y0)), open(DL + "/packed.pkl", "wb"))
 
 

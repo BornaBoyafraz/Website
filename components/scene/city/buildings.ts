@@ -20,6 +20,8 @@ export type Buildings = {
   /** The same shapes for the shadow map, and the small parts for the one near the viewer */
   casters: THREE.Object3D[];
   nearCasters: THREE.Object3D[];
+  /** The tallest roof near a plan point, metres; coarse, for planning flights */
+  heightAt(x: number, y: number): number;
   dispose(): void;
 };
 
@@ -245,5 +247,34 @@ export function createBuildings(
   const meshes = [...outline, walls, roofs, tower, ...ledges.meshes];
   for (const m of [...meshes, ...casters, ...ledges.casters]) m.frustumCulled = false;
 
-  return { meshes, casters, nearCasters: ledges.casters, dispose: () => trash.forEach((x) => x.dispose()) };
+  /* ---- a coarse map of roof heights */
+  const [x0, y0] = data.origin;
+  const [w, h] = data.size;
+  const CELL = 10;
+  const gw = Math.ceil(w / CELL);
+  const gh = Math.ceil(h / CELL);
+  const roofs_ = new Float32Array(gw * gh);
+  for (let i = 0; i < wallRaw.length; i += 8) {
+    const ax = wallRaw[i] / 10, ay = wallRaw[i + 1] / 10, bx = wallRaw[i + 2] / 10, by = wallRaw[i + 3] / 10, top = wallRaw[i + 5] / 10;
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 4));
+    for (let k = 0; k <= steps; k++) {
+      const gx = Math.floor((ax + ((bx - ax) * k) / steps - x0) / CELL);
+      const gy = Math.floor((ay + ((by - ay) * k) / steps - y0) / CELL);
+      if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
+      roofs_[gy * gw + gx] = Math.max(roofs_[gy * gw + gx], top);
+    }
+  }
+  const heightAt = (x: number, y: number) => {
+    const gx = Math.floor((x - x0) / CELL);
+    const gy = Math.floor((y - y0) / CELL);
+    let m = 0;
+    for (let j = -1; j <= 1; j++)
+      for (let i = -1; i <= 1; i++) {
+        const u = gx + i, v = gy + j;
+        if (u >= 0 && v >= 0 && u < gw && v < gh) m = Math.max(m, roofs_[v * gw + u]);
+      }
+    return m;
+  };
+
+  return { meshes, casters, nearCasters: ledges.casters, heightAt, dispose: () => trash.forEach((x) => x.dispose()) };
 }

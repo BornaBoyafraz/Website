@@ -6,7 +6,7 @@ import { createDesk } from "./desk";
 import { createFilm } from "./film";
 import type { Light } from "./sky/light";
 import { warm } from "./warm";
-import { BOARDS, HOME, mix, roomMatrix, type Board, type BoardId, type Moment } from "./tour";
+import { BOARDS, HOME, inside, mix, roomMatrix, type Board, type BoardId, type Moment } from "./tour";
 
 export type Thing = "window" | "laptop" | "lamp" | "mug";
 export type Frame = {
@@ -39,9 +39,7 @@ export function aim(camera: THREE.PerspectiveCamera, p: Moment, lean: { x: numbe
   camera.updateMatrixWorld();
 }
 
-/** Within arm's reach of the apartment? */
-export const inside = (p: { x: number; y: number; up: number }) =>
-  Math.hypot(p.x - HOME.x, p.y - HOME.y, p.up - HOME.up) < 14;
+export { inside };
 
 const SHEET: Record<BoardId, [color: number, glow: number]> = {
   about: [0xe9edf4, 0],
@@ -91,14 +89,22 @@ export async function createStage(
   desk.scene.add(wall);
 
   const focus = new THREE.Vector3();
+  const windowAt = new THREE.Vector3(0.08, 1.58, -1.1).applyMatrix4(roomMatrix);
+  const window_ = new THREE.Vector3();
+  const frustum = new THREE.Frustum();
+  const look = new THREE.Matrix4();
+  const sphere = new THREE.Sphere();
   const glow = new Map(street.signs.map((s) => [s, new THREE.Color(projects.find((p) => p.id === s.id)!.color)]));
   const size = { w: 1, h: 1 };
   let light: Light | null = null;
+  /** The visitor's clock when the light was last read, to run the watch between readings */
+  let clock = { hours: 0, at: 0 };
   let flash = 0;
   let nextFlash = 4;
 
   return {
     signs: street.signs as Sign[],
+    heightAt: city.heightAt,
     place(all: Record<BoardId, Board>) {
       for (const id of BOARDS) boards[id].place(all[id]);
     },
@@ -123,6 +129,7 @@ export async function createStage(
     /** The light outside. `jump` when it did not get here by itself. */
     setLight(l: Light, jump: boolean) {
       light = l;
+      clock = { hours: l.now.hours, at: performance.now() };
       city.setLight(l, jump);
     },
     /** Have the graphics driver ready for everything; call once there is light and a size. */
@@ -163,21 +170,34 @@ export async function createStage(
       city.air.uFlash.value = flash;
 
       const room = inside(at);
+      // from outside the room is part of the city, seen through its window in the tower
+      window_.copy(windowAt);
+      const near = Math.max(0.03, Math.min(0.4, camera.position.distanceTo(window_) * 0.35));
+      frustum.setFromProjectionMatrix(look.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const visit = !room && camera.position.distanceTo(window_) < 480 && frustum.intersectsSphere(sphere.set(window_, 3.5));
+      const wantNear = room ? 0.4 : near;
+      if (wantNear !== camera.near) {
+        camera.near = wantNear;
+        camera.updateProjectionMatrix();
+      }
       fall.update(camera, room, weather.rain, weather.snow, size.h);
       city.update(seconds, dt, camera, focus);
 
       /* The room goes first, squeezed into the nearest tenth of the depth buffer. The city is then
          only worked out where it can be seen: through the window. Glass and steam come last. */
       const gl = renderer.getContext();
-      if (room) {
+      if (room || visit) {
         indoor.fov = at.fov;
+        // outside, both cameras must agree on depth to the last bit, so they share their planes
+        indoor.near = room ? 0.02 : camera.near;
+        indoor.far = room ? 40 : camera.far;
         indoor.matrixWorld.multiplyMatrices(toRoom, camera.matrixWorld);
         indoor.matrixWorld.decompose(indoor.position, indoor.quaternion, indoor.scale);
         indoor.updateProjectionMatrix();
         indoor.updateMatrixWorld();
         desk.setLight(light, lamp, screen);
         desk.setWindow(at.open);
-        desk.update(seconds, puff);
+        desk.update(seconds, puff, (clock.hours + (performance.now() - clock.at) / 3.6e6) % 24);
       }
       renderer.setRenderTarget(film.target);
       renderer.clear();
@@ -188,8 +208,12 @@ export async function createStage(
         gl.depthRange(0.1, 1);
       }
       renderer.render(city.scene, camera);
-      if (room) {
-        gl.depthRange(0, 0.1);
+      if (visit) {
+        indoor.layers.set(0);
+        renderer.render(desk.scene, indoor);
+      }
+      if (room || visit) {
+        if (room) gl.depthRange(0, 0.1);
         indoor.layers.set(CLEAR);
         renderer.render(desk.scene, indoor);
         gl.depthRange(0, 1);

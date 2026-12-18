@@ -13,7 +13,7 @@ from PIL import Image
 HERE = os.path.normpath(os.path.dirname(os.path.abspath(__file__)) + "/..")
 DL = HERE + "/downloads.nosync"
 OUT = os.path.normpath(HERE + "/../public/scene/city"); os.makedirs(OUT, exist_ok=True)
-WINDOW = np.array([-1264.0, 645.0])
+WINDOW = np.array([-1264.0, 672.0])
 
 
 def near(mask, r):
@@ -59,7 +59,10 @@ def geometry():
     d = pickle.load(open(DL + "/packed.pkl", "rb")); H = np.load(DL + "/height.npy"); h, w = H.shape; x0, y0 = d["origin"]; rng = np.random.default_rng(11)
     walls, caps, pieces = d["walls"], d["caps"], d["pieces"]
 
-    refine(d["streets"], H, x0, y0)
+    # keep the streets as they were fitted, if they were
+    known = OUT + "/city.json"
+    if os.path.exists(known): d["streets"] = json.load(open(known))["streets"]
+    else: refine(d["streets"], H, x0, y0)
 
     # things standing on the roofs
     boxes_w, boxes_c = [], []; by = {}

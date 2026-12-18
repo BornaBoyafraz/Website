@@ -9,6 +9,43 @@ const noise = /* glsl */ `
   float fbm(vec2 p) { float a = .5, s = 0.; for (int i = 0; i < 4; i++) { s += a * noise(p); p = p * 2.03 + 17.1; a *= .5; } return s; }
 `;
 
+/** The watch's face: indices and hands at the visitor's own time, under a crystal. */
+export function dialMaterial(lights: Lights, beam: Beam) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uHours: { value: 0 }, uLume: { value: 0 }, uLights: lights, uBeam: beam },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv; varying vec3 vW;
+      void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv; varying vec3 vW; uniform float uHours, uLume; uniform vec3 uLights[4], uBeam;
+      const float PI = 3.14159265;
+      /** Inside a hand pointing at angle a (clockwise from twelve), from -tail to len, w wide at the root. */
+      float hand(vec2 p, float a, float tail, float len, float w, float aa) {
+        vec2 q = vec2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a));
+        float half_ = w * mix(1., .45, clamp(q.y / len, 0., 1.));
+        return smoothstep(half_ + aa, half_ - aa, abs(q.x)) * smoothstep(-tail - aa, -tail + aa, q.y) * smoothstep(len + aa, len - aa, q.y);
+      }
+      void main() {
+        vec2 p = (vUv - .5) * 2.; float r = length(p), a = atan(p.x, p.y), aa = fwidth(r) * .9;
+        vec3 face = mix(vec3(.010, .016, .030), vec3(.024, .036, .060), smoothstep(1., 0., r)); // a sunburst would be too much this small
+        float k = floor(a / (PI / 6.) + .5), d = abs(a - k * PI / 6.) * r, big = mod(k, 3.) == 0. ? 1. : 0.;
+        float marks = smoothstep(.035 + .025 * big + aa, .035 + .025 * big - aa, d) * smoothstep(.70 - .08 * big - aa, .70 - .08 * big + aa, r) * smoothstep(.90 + aa, .90 - aa, r);
+        float h = mod(uHours, 12.), m = fract(uHours) * 60., s = floor(fract(uHours * 60.) * 60.);
+        float hourHand = hand(p, h / 12. * 2. * PI, .14, .50, .060, aa), minuteHand = hand(p, m / 60. * 2. * PI, .16, .80, .045, aa);
+        float second = hand(p, s / 60. * 2. * PI, .24, .86, .012, aa), pin = smoothstep(.07 + aa, .07 - aa, r);
+        vec3 c = face; c = mix(c, vec3(.82), marks); c = mix(c, vec3(.88), max(hourHand, minuteHand)); c = mix(c, vec3(.75, .12, .06), max(second, pin));
+        vec3 light = uLights[0] * .42 + uLights[2] * vec3(1.15, .80, .52) * .9 + uBeam * .35 + uLights[3] * .08;
+        vec3 col = c * light + vec3(.25, .9, .55) * (marks + max(hourHand, minuteHand) * .8) * uLume * .03;
+        // the crystal mirrors the room and the window
+        vec3 v = normalize(cameraPosition - vW); float f = .04 + .96 * pow(1. - max(v.y, 0.), 5.);
+        col = mix(col, uLights[0] * .55 + uLights[2] * vec3(.9, .65, .4) * .25, f * .75);
+        gl_FragColor = vec4(col, 1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
 /** Steam: thin sheets that rise, curl and thin out, always facing the viewer. */
 type Lights = { value: THREE.Vector3[] };
 type Beam = { value: THREE.Color };

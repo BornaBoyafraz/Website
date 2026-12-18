@@ -4,6 +4,7 @@ import { signPlace, signSpots, type Sign } from "./boards";
 import { printPage } from "./print";
 import { blend, lightAt, type Light } from "./sky/light";
 import { watch } from "./sky/now";
+import { flight, type Flight } from "./flight";
 import { aim, createStage, inside, type Stage, type Thing } from "./stage";
 import {
   BOARDS,
@@ -26,6 +27,7 @@ import {
   type Marks,
   type Moment,
   type SectionId,
+  travel,
 } from "./tour";
 
 /** Centre line of King Street (see public/scene/city/city.json). */
@@ -75,7 +77,7 @@ export type Hooks = {
   ready(): void;
   flat(error: unknown): void;
 };
-export type Run = { go(id: SectionId): void; showSign(id: string, gently?: boolean): void; stop(): void };
+export type Run = { go(id: SectionId): void; outside(): void; showSign(id: string, gently?: boolean): void; stop(): void };
 
 export function clockText(hours: number) {
   const m = Math.floor(hours * 60);
@@ -90,7 +92,7 @@ const TIP: Record<Thing, string> = {
   mug: "Careful, it's hot",
 };
 /** What the display throws on the desk, by what it shows. */
-const SHINE: Record<string, [number, number, number]> = { about: [0.8, 0.82, 0.86], contact: [0.8, 0.82, 0.86], "": [0.17, 0.06, 0.07] };
+const SHINE: Record<string, [number, number, number]> = { about: [0.8, 0.82, 0.86], contact: [0.8, 0.82, 0.86], "": [0.09, 0.062, 0.048] };
 const DARK: [number, number, number] = [0.07, 0.06, 0.08];
 
 export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: string): Run {
@@ -232,6 +234,9 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   /* Scrolling moves the camera from stop to stop. Let go between two of them, and it
      flies on to the next one in the same direction instead of hanging in the air. */
   let glide: { from: number; to: number; at: number; time: number } | null = null;
+  /** A flight straight to somewhere, not along the route */
+  let flying: { path: Flight; at: number } | null = null;
+  let breakOff = () => undefined as void;
   let heading = 1;
   let quiet = 0;
   let held = false;
@@ -239,6 +244,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   const stopGlide = () => {
     moved = true;
     glide = null;
+    breakOff();
   };
   const glideTo = (to: number, seconds: number) => {
     const from = window.scrollY;
@@ -247,7 +253,11 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     heading = Math.sign(to - from);
     glide = { from, to, at: performance.now(), time: seconds * 1000 };
   };
+  const onScrollOff = () => {
+    if (flying && Math.abs(window.scrollY - lastY) > 2) breakOff();
+  };
   const onScroll = () => {
+    onScrollOff();
     const y = window.scrollY;
     if (!glide && Math.abs(y - lastY) > 0.5) {
       heading = Math.sign(y - lastY);
@@ -256,7 +266,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     lastY = y;
   };
   const settle = (now: number) => {
-    if (glide || held || still.matches || now - quiet < 170) return;
+    if (glide || flying || held || still.matches || now - quiet < 170) return;
     const at = window.scrollY;
     const { stops } = marks;
     if (stops.some((s) => at >= s.from - 1.5 && at <= s.to + 1.5)) return;
@@ -315,7 +325,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     if (hooks.state().laptop) return hooks.closeLaptop();
     if (!steady) return;
     const what = look(e.clientX, e.clientY);
-    if (what === "window") go("about");
+    if (what === "window") toCity();
     if (what === "laptop") hooks.openLaptop();
     if (what === "lamp") lampOn = lamp < 0.5;
     if (what === "mug") puff = 1;
@@ -461,7 +471,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
 
     if (glide) {
       const k = clamp01((now - glide.at) / glide.time);
-      const to = mix(glide.from, glide.to, ease(k));
+      const to = mix(glide.from, glide.to, travel(k));
       window.scrollTo({ top: to, behavior: "instant" });
       speed = (to - y) / Math.max(dt, 0.001);
       y = to;
@@ -501,6 +511,8 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     const wanted = state.openId ? stage?.signs.find((s) => s.id === state.openId) ?? null : null;
     const poseOf = (s: Sign | null): Moment =>
       s ? { ...signPose(layout, s.at, s, street, { w: parts.panel.offsetWidth, h: parts.panel.offsetHeight }), open: 1 } : at;
+    // a flight takes over from a visit without blinking
+    if (flying && wanted !== visiting) visiting = wanted;
     if (stage && wanted !== visiting) {
       const goal = poseOf(wanted);
       const here = now3 ?? at;
@@ -521,12 +533,21 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
         cutting = false;
       }
     } else cutting = false;
+    if (flying) {
+      // a flight goes where it goes; a project opened on the way waits
+      const k = (now - flying.at) / (flying.path.seconds * 1000);
+      if (k >= 1) flying = null;
+      else {
+        now3 = flying.path.at(calm ? 1 : k);
+        at = now3;
+      }
+    }
     // the desk takes over from its own still picture; anywhere else fades in from black
     if (stage && first && !visiting && y < H * 0.1) veil = 0;
     if (stage) first = false;
     veil = !stage ? 1 : clamp01(veil + (cutting ? dt / 0.28 : -dt / 0.55));
-    at = poseOf(visiting);
-    if (trip < 1 && from) {
+    if (!flying) at = poseOf(visiting);
+    if (trip < 1 && from && !flying) {
       trip = clamp01(trip + dt / 1.25);
       const k = ease(trip);
       at = { ...mixPose(from, at, k), open: mix(from.open, at.open, k) };
@@ -569,8 +590,10 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
 
     /* text laid over the picture */
     const shown = stage ? 1 - ease(veil) : 0;
-    steady = zoom === 0 && !glide && Math.abs(speed) < 8 && trip >= 1;
-    atDesk = indoors && !back && !visiting && y < H * 0.06;
+    steady = zoom === 0 && !glide && !flying && Math.abs(speed) < 8 && trip >= 1;
+    atDesk = indoors && !back && !visiting && !flying && y < H * 0.06;
+    // the way home is offered everywhere but at home
+    root.classList.toggle("away", !(atDesk || (indoors && !flying)));
     const { offsetWidth: sw, offsetHeight: sh } = parts.screen;
     lay(parts.screen, sw, sh, indoors && (!back || layout.portrait) ? points(displayCorners) : null, shown);
     lay(parts.note, 200, 200, indoors && !back && zoom < 0.6 ? points(noteCorners) : null, shown * (1 - clamp01(zoom * 1.7)));
@@ -585,7 +608,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       const el = parts.boards[id];
       if (!el) continue;
       const [a, b] = marks.seen[id];
-      const on = !visiting && trip >= 1 && y > a && y < b;
+      const on = !visiting && !flying && trip >= 1 && y > a && y < b;
       lay(el, boardSize[id].w, boardSize[id].h, on ? points(boardCorners[id]) : null, shown * clamp01((y - a) / (H * 0.1)) * clamp01((b - y) / (H * 0.1)));
     }
 
@@ -682,7 +705,31 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     }
   })();
 
+  /** Out of the window to look at the city */
+  const toCity = () => glideTo(marks.vista, 4.2);
+  breakOff = () => {
+    if (!flying) return;
+    // the camera picks up the route from wherever the flight was
+    from = { ...(now3 ?? flying.path.at(1)) };
+    trip = 0;
+    flying = null;
+  };
   const go = (id: SectionId) => {
+    const target = id === "home" ? 0 : tops[id];
+    if (stage && !still.matches && now3) {
+      const back = target > tops.index;
+      const to = (back ? marks.back : marks.route).at(target);
+      glide = null;
+      // already there
+      if (Math.hypot(to.x - now3.x, to.y - now3.y, to.up - now3.up) < 0.3) return window.scrollTo({ top: target, behavior: "instant" });
+      flying = { path: flight(now3, to, stage.heightAt), at: performance.now() };
+      lastY = target;
+      window.scrollTo({ top: target, behavior: "instant" });
+      y = target;
+      speed = 0;
+      quiet = performance.now();
+      return;
+    }
     const far = Math.abs(tops[id] - window.scrollY) / layout.h;
     const near = id === "about" && window.scrollY < layout.h * 0.4;
     glideTo(id === "home" ? 0 : tops[id], near ? 4.6 : Math.min(5.2, 1.4 + far * 0.55));
@@ -690,6 +737,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
 
   return {
     go,
+    outside: toCity,
     showSign(id, gently) {
       const to = marks.signs[projects.findIndex((p) => p.id === id)];
       if (to === undefined) return;

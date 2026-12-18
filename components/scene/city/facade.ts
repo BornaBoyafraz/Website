@@ -261,18 +261,18 @@ export const FACADE = /* glsl */ `
           if (low > 0.) pane = mix(pane, share(p.x, one.x, rim * .6, one.x - rim * .6, px.x) * .98, low);
 
           /* the glass: what it mirrors, and what is behind it */
-          vec2 which = floor(p / one); float melt = smoothstep(.12, .46, max(px.x / cell.x, px.y / cell.y)), ph = hash2(which + id * 7. + h * 90.);
+          vec2 which = floor(p / one); float melt = smoothstep(.42, 1.1, max(px.x / cell.x, px.y / cell.y)) /* windows stay windows until they are about a pixel */, ph = hash2(which + id * 7. + h * 90.);
           vec3 gn = normalize(n + (1. - melt) * (t * (ph - .5) + vec3(0., 1., 0.) * (hash1(ph * 91.) - .5)) * (office ? .012 : .022));
           float fr = .045 + .955 * pow(1. - max(dot(-view, gn), 0.), 5.); vec3 r = reflect(view, gn); vec3 mirror = mirrored(vW, r, seen, .75);
           float strong = street ? .05 : P4.w; vec3 tint = street ? vec3(.92, .96, .95) : P4.rgb;
 
           // lights go on one by one; offices by the floor, and a few stay on all night
           float late = uLate; float floorOn = hash2(vec2(id.y, seed * 311.)); float odds = P0.y * (office ? .16 + 1.5 * floorOn * floorOn : .75 + .5 * floorOn) * mix(1., office ? .45 : .22, late);
-          float block_ = office ? hash2(vec2(floor(id.x / 4.), id.y) + seed * 90.) : h; float on = mix(step(block_, odds) * smoothstep(block_ * .7, block_ * .7 + .14, uLamps), odds * uLamps, melt);
+          float block_ = office ? hash2(vec2(floor(id.x / 4.), id.y) + seed * 90.) : h; float on = mix(step(block_, odds) * step(block_ * .7 + .07, uLamps), odds * uLamps, melt);
           float k = hash1(h * 53. + id.x * .17); vec3 tone = office ? mix(vec3(1., .84, .62), vec3(.90, .96, 1.), hash1(seed * 77.)) : lampTone(k);
           float night_ = 1.75 * (.45 + .75 * mix(k * k, .33, melt)), drawn = step(.48, hash1(h * 23.)) * (office ? .55 : .85), blind = drawn * smoothstep(0., .02, g.y - (lo.y + size.y * (.15 + .75 * hash1(h * 37.))));
           float curtain = office ? 0. : step(.5, hash1(h * 43.)) * smoothstep(.30, .33, abs((g.x - lo.x) / max(size.x, .1) - .5)); float cloth = mix(max(blind, curtain), drawn * .45, melt);
-          vec3 behind; float near_ = smoothstep(210., 90., far) * (1. - melt);
+          vec3 behind; float near_ = smoothstep(260., 70., far) * (1. - melt);
           vec3 indoors = (soft + direct * .35) * .055 + (office ? vec3(.05, .052, .05) * step(.35, floorOn) : vec3(0.)) * (1. - uLamps);
           vec3 rm = vec3(.42); if (near_ > 0.) rm = mix(rm, room(vec3(g.x, g.y, .05), d, street ? vec3(shopW, 3.6, tall ? 14. : 8.) : vec3(cell.x, cell.y - .2, office ? 8. : 4.6), street ? shopH : h), near_);
           if (street) {

@@ -3,6 +3,7 @@ import { AIR, SHEEN, type AirUniforms } from "./air";
 import type { CityData, Street } from "./buildings";
 import { LAMP_GAP, TRACKS } from "./ground";
 import type { Now } from "../sky/now";
+import { inTower } from "../tour";
 import { unpack } from "../unpack";
 
 /** Everything that moves or grows: traffic, people, trees, lamps and signals. */
@@ -563,7 +564,7 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
 
   /* ---- things that stand still */
   const treeData = new Int16Array(cityBin, ...data.spans.trees);
-  const trees = Array.from({ length: treeData.length / 3 }, (_, i) => ({ x: treeData[i * 3] / 10, z: -treeData[i * 3 + 1] / 10, size: treeData[i * 3 + 2] / 1000, turn: rnd() * 6.28, seed: rnd() }));
+  const trees = Array.from({ length: treeData.length / 3 }, (_, i) => ({ x: treeData[i * 3] / 10, z: -treeData[i * 3 + 1] / 10, size: treeData[i * 3 + 2] / 1000, turn: rnd() * 6.28, seed: rnd() })).filter((t) => !inTower(t.x, -t.z, 3)); // nothing grows inside the apartment tower
   const posts: { x: number; z: number; turn: number }[] = [];
   for (const w of ways) {
     for (let i = Math.ceil(w.from / LAMP_GAP); (i + 0.5) * LAMP_GAP < w.from + w.length; i++) {

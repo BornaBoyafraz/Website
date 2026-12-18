@@ -133,6 +133,11 @@ export default function Portfolio({
 
   const go = useCallback((id: SectionId) => {
     setApp(null);
+    // a project that is open closes on the way
+    if (live.current.openId) {
+      openedHere.current = false;
+      setOpenId(null);
+    }
     if (runRef.current) runRef.current.go(id);
     else document.getElementById(id)?.scrollIntoView(); // the plain page, without the city
     history.replaceState(null, "", id === "home" ? location.pathname + location.search : `#${id}`);
@@ -273,6 +278,13 @@ export default function Portfolio({
         </nav>
       </header>
 
+      <button type="button" className="home-button" onClick={() => go("home")}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h5v-6h3v6h5V9.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+        </svg>
+        Home
+      </button>
+
       <main>
         <section id="home" className="scene scene-home" aria-labelledby="name">
           <Laptop
@@ -285,7 +297,7 @@ export default function Portfolio({
             onApp={openApp}
             onProject={open}
           />
-          <button type="button" className="note" ref={noteRef} onClick={() => go("about")}>
+          <button type="button" className="note" ref={noteRef} onClick={() => (runRef.current ? runRef.current.outside() : go("about"))}>
             {ready ? (
               <>
                 <span className="by-mouse">Click</span>

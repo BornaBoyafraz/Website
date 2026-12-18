@@ -17,10 +17,18 @@ downtown.
 
 ## How the page works
 
-- **MacBook.** The five folders on its desktop open the same content as the
-  rest of the page, for anyone who would rather not go outside.
-- **Window.** Clicking the window flies to the first billboard. The lamp and the
-  mug can be clicked too.
+- **MacBook.** Its desktop picture is the portfolio's previous design. The five
+  folders in its dock open the same content as the rest of the page, for anyone
+  who would rather not go outside.
+- **Desk.** A watch shows the visitor's own time. The lamp and the mug can be
+  clicked.
+- **Window.** Clicking the window glides out in front of the tower, with the
+  whole city in view.
+- **Home.** The apartment is on the 31st floor of a tower on Adelaide Street.
+  Everywhere but at the desk there is a Home button: the camera flies round to
+  face the tower, in through the open window, and sits down again.
+- **Menu.** The links in the bar fly straight to their place over the roofs,
+  setting off slowly and slowing to a stop.
 - **Scrolling.** The camera rests at each board and each sign. Let go between
   two of them and it flies on to the next.
 - **Time.** The sun and moon stand where they stand for the visitor, and light
@@ -65,14 +73,15 @@ downtown.
   - `tour.ts`: where the camera is, and what time it is, at each scroll
     position.
   - `stage.ts`: draws one frame from the desk and the city.
+  - `flight.ts`: flights between places, and the way home through the window.
   - `sky/`: the visitor's time and weather (`now.ts`), the light that follows
     from them, the atmosphere and the clouds.
   - `desk.ts`, `coffee.ts`: the room, the light in it, the coffee and steam.
   - `boards.ts`: billboards and neon signs.
   - `film.ts`: focus, contact shadows, drops on the glass, glow and tone curve.
   - `print.ts`: prints the page's own boards on the billboards.
-  - `city/`: air, building facades and roofs, ground, rain and snow, and
-    everything that moves.
+  - `city/`: air, building facades and roofs, the apartment tower, ground,
+    rain and snow, and everything that moves.
 - `lib/cityProjects.ts`: merges GitHub repositories with
   `lib/manualProjects.ts`.
 - `lib/signSites.ts`: places on King Street where a sign can hang (generated).
@@ -111,6 +120,9 @@ the top.
   `signs.py`.
 - Clouds and time zones: `sky.py`.
 - Textures and props: `fetch_assets.py`.
+
+`public/scene/laptop-site.webp` is a picture of the first screen of the
+previous design, used as the MacBook's desktop.
 
 After changing the opening view, take the `public/scene/still-*.webp` pictures
 again (day, dusk and night, wide and tall): they are shown while the city loads.

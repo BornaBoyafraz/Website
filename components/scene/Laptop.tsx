@@ -60,6 +60,10 @@ const Laptop = forwardRef<HTMLDivElement, Props>(function Laptop(
         )}
       </div>
 
+      {/* the desktop picture: the portfolio as it is today */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="wallpaper" src="/scene/laptop-site.webp" alt="" decoding="async" fetchPriority="high" />
+
       <h1 id="name">
         Borna B. <span>Afraz</span>
       </h1>

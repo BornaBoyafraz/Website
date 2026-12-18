@@ -2,10 +2,12 @@ import * as THREE from "three";
 import { airUniforms, setAir, type AirUniforms } from "./air";
 import { createBuildings, type CityData } from "./buildings";
 import { createGround, createSky } from "./ground";
+import { createHome } from "./home";
 import { createLife } from "./life";
 import { createWires } from "./wires";
 import type { Job } from "../warm";
 import { unpack } from "../unpack";
+import { HOME, inTower } from "../tour";
 import { createDome } from "../sky/dome";
 import type { Light } from "../sky/light";
 
@@ -18,6 +20,8 @@ export type City = {
   bin: ArrayBuffer;
   /** Extra things that throw shadows near the camera */
   nearCasters: THREE.Scene;
+  /** The tallest roof near a plan point, the tower included */
+  heightAt(x: number, y: number): number;
   /** What the graphics driver should prepare first: the sky and the shadows */
   jobs: Job[];
   /** Set the light and the weather. `jump` repaints the whole sky at once. */
@@ -99,7 +103,8 @@ export async function createCity(renderer: THREE.WebGLRenderer, { small, fonts }
   const sky = keep(createSky(air));
   const land = keep(createGround(data, air, { ground, road, paving }));
   const buildings = keep(createBuildings(renderer, data, bin, air, small, fonts));
-  scene.add(sky.mesh, land.mesh, ...buildings.meshes);
+  const home = keep(createHome(air));
+  scene.add(sky.mesh, land.mesh, ...buildings.meshes, home.mesh);
 
   /* -------------------------------------------------------------- shadows */
   const shadowMap = (size: number) => {
@@ -109,7 +114,7 @@ export async function createCity(renderer: THREE.WebGLRenderer, { small, fonts }
     return keep(new THREE.WebGLRenderTarget(size, size, { depthTexture }));
   };
   const casters = new THREE.Scene();
-  casters.add(...buildings.casters);
+  casters.add(...buildings.casters, home.caster);
   const nearCasters = new THREE.Scene();
   const life = keep(await createLife(data, bin, air, small));
   scene.add(life.group, keep(createWires(data.streets, air)).mesh);
@@ -161,6 +166,7 @@ export async function createCity(renderer: THREE.WebGLRenderer, { small, fonts }
     air,
     bin,
     nearCasters,
+    heightAt: (x, y) => (inTower(x, y, 12) ? HOME.up + 20 : buildings.heightAt(x, y)),
     jobs: [...dome.jobs, { scene: casters, camera: far.camera, target: far.map }, { scene: nearCasters, camera: near.camera, target: near.map }],
     setLight(l, jump) {
       dome.set(l);

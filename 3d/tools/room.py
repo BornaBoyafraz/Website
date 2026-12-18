@@ -310,6 +310,55 @@ def macbook():
     return [body, lidj], disp, [tuple(round(v, 5) for v in p) for p in c]
 
 
+# ------------------------------------------------------------------- watch
+WATCH = dict(x=0.197, y=0.505, turn=-21)
+DIAL = 0.0168
+
+
+def watch():
+    """A steel watch lying face up, its leather strap open. The dial is its own part: the page draws the time on it."""
+    steel = material("watchcase", (0.78, 0.78, 0.80), 0.22, 1.0)
+    leather = material("strap", (0.075, 0.038, 0.022), 0.86, Specular_IOR_Level=0.22)
+    T, W = 0.0034, 0.020  # strap thickness and width
+    parts = []
+    # the strap: from the back lug out over the desk, and from the front lug, both lying down
+    def band(name, ys, lift):
+        me = bpy.data.meshes.new(name); bm = bmesh.new(); rows = []
+        for y, z in zip(ys, lift):
+            rows.append([bm.verts.new((x, y, z + t)) for x, t in ((-W / 2, 0), (W / 2, 0), (W / 2, T), (-W / 2, T))])
+        for a, b in zip(rows, rows[1:]):
+            for i in range(4): bm.faces.new((a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i]))
+        bm.faces.new(rows[0][::-1]); bm.faces.new(rows[-1])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)  # outwards, or the page sees through it
+        bm.normal_update(); bm.to_mesh(me); bm.free(); o = link(name, me, leather); smooth(o, 50); box_uv(o, 0.05); return o
+    n = 16; out = [0.024 + 0.11 * i / n for i in range(n + 1)]
+    case_z = 0.0045  # the case sits on the strap, a little raised
+    parts.append(band("strap", out, [case_z - 0.002 - (case_z - 0.0004) * min(1, (y - 0.024) / 0.03) ** 0.6 for y in out]))
+    parts.append(band("strap", [-y for y in out[::-1]], [case_z - 0.002 - (case_z - 0.0004) * min(1, (y - 0.024) / 0.03) ** 0.6 for y in out[::-1]]))
+    for i in range(5):  # holes in the long end
+        y = 0.070 + i * 0.0065; parts.append(box("hole", -0.0012, 0.0012, y - 0.0012, y + 0.0012, T + 0.0004 - 0.0002, T + 0.0006, material("holes", (0.01, 0.01, 0.01), 0.9)))
+    # buckle on the short end
+    for x0, x1, y0, y1 in ((-0.0125, -0.0105, -0.122, -0.094), (0.0105, 0.0125, -0.122, -0.094), (-0.0125, 0.0125, -0.124, -0.120)):
+        parts.append(box("buckle", x0, x1, y0, y1, 0.0006, 0.0034, steel, 0.0006))
+    R = 0.0205; H = 0.0105
+    prof = [(0, 0), (R - 0.004, 0), (R - 0.0008, 0.0012), (R, 0.0045), (R - 0.0004, H - 0.003), (R - 0.0014, H - 0.0012), (DIAL + 0.0022, H - 0.0004), (DIAL + 0.0012, H - 0.0016), (DIAL, H - 0.0024), (0, H - 0.0024)]
+    case = lathe("watchcase", prof, steel, (0, 0, case_z), 72); apply_transform(case); parts.append(case)
+    for sy in (-1, 1):  # lugs
+        for sx in (-1, 1): parts.append(box("lug", sx * 0.0115 - 0.0022, sx * 0.0115 + 0.0022, sy * 0.0165, sy * 0.0265, case_z + 0.0015, case_z + 0.0075, steel, 0.0012))
+    crown = lathe("crown", [(0, -0.003), (0.0026, -0.003), (0.0028, 0.0), (0.0028, 0.003), (0.0026, 0.0034), (0, 0.0034)], steel, (0, 0, 0), 24)
+    crown.data.transform(Matrix.Translation((R + 0.0004, 0, case_z + H * 0.55)) @ Matrix.Rotation(math.radians(90), 4, "Y")); parts.append(crown)
+    body = join("watch", parts)
+    dial = lathe("dial", [(0, 0), (DIAL, 0)], material("dial", (0.02, 0.025, 0.035), 0.4), (0, 0, case_z + H - 0.0024 + 0.00005), 64)
+    for p in dial.data.polygons:
+        if p.normal.z < 0: p.flip()
+    uv = dial.data.uv_layers["UVMap"]
+    for lp in dial.data.loops: v = dial.data.vertices[lp.vertex_index].co; uv.data[lp.index].uv = (v.x / (2 * DIAL) + 0.5, v.y / (2 * DIAL) + 0.5)
+    apply_transform(dial)
+    place = Matrix.Translation((WATCH["x"], WATCH["y"], DESK)) @ Matrix.Rotation(math.radians(WATCH["turn"]), 4, "Z")
+    for o in (body, dial): o.data.transform(place)
+    return body, dial
+
+
 # --------------------------------------------------------------------- mug
 MUG = (0.315, 0.415)
 
@@ -371,7 +420,8 @@ def build():
 
     # window wall, with a deep reveal
     w = WIN; y0, y1 = WALL, WALL + 0.24; L, R, H = -2.4, 2.4, 2.75
-    for a in ((L, w["x0"], 0, H), (w["x1"], R, 0, H), (w["x0"], w["x1"], 0, w["z0"]), (w["x0"], w["x1"], w["z1"], H)):
+    # under the window the wall stops below the sill, or the two tops would share one height and flicker
+    for a in ((L, w["x0"], 0, H), (w["x1"], R, 0, H), (w["x0"], w["x1"], 0, w["z0"] - 0.028), (w["x0"], w["x1"], w["z1"], H)):
         fixed.append(box("wall", a[0], a[1], y0, y1, a[2], a[3], plaster))
     fixed.append(box("sill", w["x0"] - 0.03, w["x1"] + 0.03, WALL - 0.045, y1 - 0.06, w["z0"] - 0.028, w["z0"], stone, 0.004))
     # frame and sashes
@@ -401,7 +451,8 @@ def build():
 
     laptop, display, corners = macbook()
     mugs, coffee = mug()
-    fixed += laptop + mugs
+    watch_body, dial = watch()
+    fixed += laptop + mugs + [watch_body]
 
     # notebook and pen
     cover = material("notebook", (0.055, 0.012, 0.022), 0.62); paper = material("paper", (0.82, 0.79, 0.72), 0.85)
@@ -429,7 +480,7 @@ def build():
     # earphones in their case
     case = material("case", (0.86, 0.86, 0.85), 0.16, Coat_Weight=0.4); cs = slab("case", rounded(0.061, 0.046, 0.0205, 14), 0, 0.0215, case, 0.0088, 6); cs.data.transform(Matrix.Translation((0.395, 0.205, DESK)) @ Matrix.Rotation(math.radians(24), 4, "Z")); fixed.append(cs)
     bpy.context.scene["corners"] = [list(c) for c in corners]
-    return dict(fixed=fixed, sash=sash, curtains=cur, coffee=coffee, display=display, corners=corners, props=props)
+    return dict(fixed=fixed, sash=sash, curtains=cur, dial=dial, coffee=coffee, display=display, corners=corners, props=props)
 
 
 def camera():

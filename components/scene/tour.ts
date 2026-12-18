@@ -11,8 +11,12 @@ export type BoardId = "about" | "skills" | "latest";
 export const SECTIONS: SectionId[] = ["home", "about", "skills", "latest", "projects", "index", "contact"];
 export const BOARDS: BoardId[] = ["about", "skills", "latest"];
 
-/** The apartment: where the room's origin sits, and which way its window looks. */
-export const HOME = { x: -1264, y: 645, up: 92, turn: 110 };
+/** The apartment: where the room's origin sits, and which way its window looks. On the empty lot
+ * north of Adelaide, between Bathurst and Tecumseth; the room is on the 31st floor. */
+export const HOME = { x: -1264, y: 672, up: 92, turn: 110 };
+
+/** The tower around the room, in room metres: across (x), how far out (ahead) and up from the street. */
+export const TOWER = { left: -15.22, right: 15.38, front: 1.1, back: -22.9, floor: 92 / 30, floors: 36, bay: 3.4, mid: 0.08 };
 
 /** A board standing in the city: middle of its lower edge, bearing it faces, width in metres. */
 export type Board = { x: number; y: number; up: number; faces: number; wide: number; tall: number; legs: number };
@@ -46,6 +50,8 @@ const deg = THREE.MathUtils.radToDeg;
 export const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 export const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 export const ease = (k: number) => k * k * (3 - 2 * k);
+/** Sets off slowly, gathers speed, and slows right down to stop. */
+export const travel = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 
 /** A point in the room (x right, y up, z towards you) in plan coordinates. */
 export function fromRoom(x: number, y: number, z: number) {
@@ -57,11 +63,28 @@ export function fromRoom(x: number, y: number, z: number) {
     up: HOME.up + y,
   };
 }
+/** The other way: a plan point in room metres (x right, y up from the floor, z towards the back). */
+export function roomPoint(p: { x: number; y: number; up: number }) {
+  const a = rad(HOME.turn);
+  const dx = p.x - HOME.x;
+  const dy = p.y - HOME.y;
+  return { x: dx * Math.cos(a) - dy * Math.sin(a), y: p.up - HOME.up, z: -(dx * Math.sin(a) + dy * Math.cos(a)) };
+}
+/** Inside the room itself, behind the window glass. */
+export function inside(p: { x: number; y: number; up: number }) {
+  const r = roomPoint(p);
+  return r.x > -2.4 && r.x < 2.4 && r.y > 0 && r.y < 2.75 && r.z > -0.95 && r.z < 3.4;
+}
+/** Under the tower, in plan coordinates. */
+export function inTower(x: number, y: number, margin = 0) {
+  const r = roomPoint({ x, y, up: 0 });
+  return r.x > TOWER.left - margin && r.x < TOWER.right + margin && -r.z < TOWER.front + margin && -r.z > TOWER.back - margin;
+}
 export const roomMatrix = new THREE.Matrix4()
   .makeRotationY(-rad(HOME.turn))
   .setPosition(HOME.x, HOME.up, -HOME.y);
 
-const inRoom = (x: number, y: number, z: number, turn: number, tilt: number, fov: number): Pose => ({
+export const inRoom = (x: number, y: number, z: number, turn: number, tilt: number, fov: number): Pose => ({
   ...fromRoom(x, y, z),
   turn: HOME.turn + turn,
   tilt,
@@ -179,6 +202,8 @@ export type Marks = {
   /** Where each sign is in good view */
   signs: number[];
   stops: Stop[];
+  /** Out of the window, looking at the city */
+  vista: number;
 };
 export type SignPlace = { x: number; y: number; side: 1 | -1; wide: number };
 
@@ -213,7 +238,11 @@ export function planRoute(
   }
   put(H * 0.55, inRoom(0.60, 1.50, l.portrait ? 0.1 : -0.1, 4, -7, lens), 0.8);
   put(H * 0.78, inRoom(0.88, 1.58, -0.62, 1, -6, lens));
-  put(H * 1.0, inRoom(1.0, 1.9, -8, 3, -8, lens));
+  // out in the air in front of the tower, with the whole city in view
+  const vista = inRoom(2.5, 7, -34, 2, -7, l.portrait ? 66 : 58);
+  put(H * 0.97, vista);
+  put(H * 1.12, drift(vista, 1.2));
+  rest(H * 0.97, H * 1.12, 3.6);
 
   const a = tops.about;
   const about = boardPose(l, "about");
@@ -289,6 +318,7 @@ export function planRoute(
     },
     signs: spots,
     stops,
+    vista: H * 0.97,
   };
 }
 

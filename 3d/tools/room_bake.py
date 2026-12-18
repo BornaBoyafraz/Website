@@ -209,7 +209,7 @@ def main():
     laptop = names("laptop")[0]
     keys = split(laptop, {"keys", "holes"}); keys.name = "keys"
     hidden = names("leg", "floor", "ceiling", "side", "back")
-    for o in names("desk", "coaster", "cover", "notebook", "phone", "case", "plug", "cable") + [laptop] + [o for o in fixed if o.name.startswith("book")]:
+    for o in names("desk", "coaster", "cover", "notebook", "phone", "case", "plug", "cable", "watch") + [laptop] + [o for o in fixed if o.name.startswith("book")]:
         cut(o, lambda f, c: not (f.normal.z < -0.9 and c.z < room.DESK + 0.10))
     for o in names("wall", "sill"): cut(o, lambda f, c: f.normal.y < 0.9 and c.z > 0.5 and c.z < 2.9 and abs(c.x) < 2.39)
     shell = names("desk", "wall", "sill", "frame", "mullion", "rail"); things = [o for o in fixed if o not in shell and o not in hidden] + [parts["sash"]]
@@ -221,7 +221,7 @@ def main():
 
     class Out: pass
     out = Out(); out.bin = Bin(); out.meshes = []
-    info = dict(states=STATES, light={}, probe={}, corners=[[c[0], c[2], -c[1]] for c in parts["corners"]], vertexLight={}, mug=[room.MUG[0], room.DESK + 0.006 + 0.092 - 0.0108, -room.MUG[1]], bulb=[room.LAMP_HEAD[0], room.LAMP_HEAD[2], -room.LAMP_HEAD[1]], wall=-room.WALL, desk=room.DESK, window={k: v for k, v in room.WIN.items()}, mullion=room.MULLION, camera=dict(at=[room.CAMERA["at"][0], room.CAMERA["at"][2], -room.CAMERA["at"][1]], to=[room.CAMERA["to"][0], room.CAMERA["to"][2], -room.CAMERA["to"][1]], fov=room.CAMERA["fov"]), sun=[room.SUN_DAY[0], room.SUN_DAY[2], -room.SUN_DAY[1]])
+    info = dict(states=STATES, light={}, probe={}, corners=[[c[0], c[2], -c[1]] for c in parts["corners"]], vertexLight={}, mug=[room.MUG[0], room.DESK + 0.006 + 0.092 - 0.0108, -room.MUG[1]], watch=dict(x=room.WATCH["x"], z=-room.WATCH["y"], turn=room.WATCH["turn"], r=room.DIAL), bulb=[room.LAMP_HEAD[0], room.LAMP_HEAD[2], -room.LAMP_HEAD[1]], wall=-room.WALL, desk=room.DESK, window={k: v for k, v in room.WIN.items()}, mullion=room.MULLION, camera=dict(at=[room.CAMERA["at"][0], room.CAMERA["at"][2], -room.CAMERA["at"][1]], to=[room.CAMERA["to"][0], room.CAMERA["to"][2], -room.CAMERA["to"][1]], fov=room.CAMERA["fov"]), sun=[room.SUN_DAY[0], room.SUN_DAY[2], -room.SUN_DAY[1]])
     vert = {o.name: {} for o in dense}
     for st in STATES:
         use_light(st)
@@ -234,12 +234,12 @@ def main():
     for o in shell: write_mesh(out, o, "shell", None, None)
     for o in things: write_mesh(out, o, "things", None, None)
     for o in dense: write_mesh(out, o, None, vert[o.name], info["vertexLight"])
-    for nm in ("coffee", "display"): write_mesh(out, parts[nm], None, {}, {})
+    for nm in ("coffee", "display", "dial"): write_mesh(out, parts[nm], None, {}, {})
 
     for f in os.listdir(WEB):
         if f.startswith("tex-") or f.split("-")[-1][:-5] not in (*STATES, f) : os.remove(f"{WEB}/{f}")
     mats = {}; files = {}
-    for o in shell + things + dense + [parts["coffee"], parts["display"]]:
+    for o in shell + things + dense + [parts["coffee"], parts["display"], parts["dial"]]:
         for m in o.data.materials:
             if m.name in mats: continue
             d = describe(m); imgs = d.pop("_img", {})

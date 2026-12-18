@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { coffeeMaterial, steamMaterial } from "./coffee";
+import { coffeeMaterial, dialMaterial, steamMaterial } from "./coffee";
 import { AIR, MIRROR, type AirUniforms } from "./city/air";
 import type { Light } from "./sky/light";
 import { roomMatrix } from "./tour";
@@ -72,8 +72,8 @@ export type Desk = {
   setLight(l: Light, lamp: number, screen: THREE.Color): void;
   /** 0 closed, 1 wide open */
   setWindow(open: number): void;
-  /** `puff` 0 to 1 adds a burst of steam */
-  update(seconds: number, puff: number): void;
+  /** `puff` 0 to 1 adds a burst of steam; `hours` is the visitor's clock, for the watch */
+  update(seconds: number, puff: number, hours: number): void;
   dispose(): void;
 };
 
@@ -261,8 +261,9 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       // a varnish is only a smoother surface here
       roughness: d.arm ? 1 : d.rough * (1 - d.coat * 0.35),
       metalness: d.arm ? (m.material.startsWith("desk_lamp") ? 1 : 0) : d.metal,
-      side: THREE.DoubleSide,
-      alphaTest: 0.5,
+      // only thin things show both sides; the rest would fight where two parts touch
+      side: m.material === "linen" || m.material.startsWith("potted") ? THREE.DoubleSide : THREE.FrontSide,
+      alphaTest: m.material.startsWith("potted") ? 0.5 : 0,
     });
     mat.color.setRGB(...(d.map ? d.tint ?? [1, 1, 1] : d.color));
     const keys = m.material === "keys";
@@ -346,7 +347,8 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   scene.add(sash);
   const targets: Desk["targets"] = { laptop: [], lamp: [], mug: [] };
   const coffee = coffeeMaterial(lights, beam.uBeam);
-  trash.push(coffee);
+  const dial = dialMaterial(lights, beam.uBeam);
+  trash.push(coffee, dial);
 
   await Promise.all(
     info.meshes.map(async (m) => {
@@ -373,6 +375,8 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       const material =
         m.object === "coffee"
           ? coffee
+          : m.object === "dial"
+            ? dial
           : m.object === "display"
             ? new THREE.MeshBasicMaterial({ color: 0x000000 })
             : await materialFor(m);
@@ -389,6 +393,62 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       if (/^(mug|handle|coffee|coaster)/.test(m.object)) targets.mug.push(mesh);
     })
   );
+
+  /* ------------------------------------------- the rest of the room, plain */
+  // Not traced: only seen from outside, through the window
+  {
+    const backdrop = new THREE.ShaderMaterial({
+      uniforms: { uLights: lights },
+      vertexShader: `varying vec3 vP; varying vec3 vN; void main() { vP = position; vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+      fragmentShader: `varying vec3 vP; varying vec3 vN; uniform vec3 uLights[4];
+        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float box(vec2 p, vec2 a, vec2 b) { return step(a.x, p.x) * step(p.x, b.x) * step(a.y, p.y) * step(p.y, b.y); }
+        void main() {
+          vec3 P = vP, a = vec3(.74, .72, .69); float glow = 0.;
+          if (vN.y > .5) {
+            // oak boards, and a rug where the chair stands
+            float board = floor(P.x / .19), plank = h(vec2(board, floor((P.z + board * .7) / 1.3)));
+            a = vec3(.26, .17, .10) * (.78 + .4 * plank) * (1. - .35 * smoothstep(.012, 0., abs(fract(P.x / .19) - .5) * .19 - .088));
+            float rug = box(P.xz, vec2(-.75, -.1), vec2(.95, 1.9)); a = mix(a, vec3(.32, .07, .06) * (.85 + .15 * step(.5, fract((P.x + P.z) * 6.))) * (1. - .45 * box(P.xz, vec2(-.65, 0.), vec2(.85, 1.8)) * step(.12, abs(fract(P.x * 2.) - .5) - .3)), rug);
+          } else if (vN.y < -.5) {
+            a = vec3(.82, .81, .79); glow = smoothstep(.22, .18, length(P.xz - vec2(0., 1.3)));
+          } else {
+            a *= 1. - .03 * step(.5, fract(P.y * 7. + P.x)); // a little texture in the paint
+            if (P.y < .1) a = vec3(.86, .85, .82); // skirting
+            if (vN.z < -.5) {
+              float door = box(P.xy, vec2(1.05, 0.), vec2(1.95, 2.1)), frame_ = door * (1. - box(P.xy, vec2(1.12, 0.), vec2(1.88, 2.03)));
+              a = mix(a, mix(vec3(.30, .20, .13) * (.9 + .1 * step(.5, fract(P.y * 3.))), vec3(.85, .84, .81), frame_), door);
+              float print_ = box(P.xy, vec2(-1.55, 1.05), vec2(-.35, 1.85)), inner = box(P.xy, vec2(-1.5, 1.1), vec2(-.4, 1.8));
+              vec3 art = mix(vec3(.85, .60, .30), vec3(.12, .20, .34), smoothstep(1.2, 1.7, P.y + .2 * sin(P.x * 5.))) * (1. - .5 * step(P.y, 1.25 + .1 * step(.4, fract(P.x * 4.))));
+              a = mix(a, mix(vec3(.04), art, inner), print_);
+            }
+          }
+          // corners gather shade
+          float edge = min(min(P.x + 2.4, 2.4 - P.x), min(min(P.y, 2.75 - P.y), min(P.z + .86, 3.4 - P.z)));
+          a *= .62 + .38 * smoothstep(0., .45, edge);
+          vec3 lamp = vec3(.66, 1.24, -.645) - P; float window_ = exp(-(P.z + .86) * .32) * (.55 + .45 * smoothstep(0., 2.5, P.y));
+          vec3 l = uLights[0] * .32 * window_ + uLights[2] * vec3(1., .72, .46) * (1.3 / (1. + dot(lamp, lamp) * .9) + .10) + uLights[3] * .03 * exp(-length(P - vec3(-.06, .9, -.45)));
+          gl_FragColor = vec4(a * l + vec3(1., .9, .75) * glow * (.6 + 2. * uLights[2].x), 1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    trash.push(backdrop);
+    const W = 2.4, H = 2.75, front = info.wall, back = 3.4;
+    const plane = (w: number, h: number, at: [number, number, number], turn: [number, number, number]) => {
+      const g = new THREE.PlaneGeometry(w, h);
+      trash.push(g);
+      const p = new THREE.Mesh(g, backdrop);
+      p.position.set(...at);
+      p.rotation.set(...turn);
+      scene.add(p);
+    };
+    plane(2 * W, back - front, [0, 0, (front + back) / 2], [-Math.PI / 2, 0, 0]); // floor
+    plane(2 * W, back - front, [0, H, (front + back) / 2], [Math.PI / 2, 0, 0]); // ceiling
+    plane(2 * W, H, [0, H / 2, back], [0, Math.PI, 0]); // back wall
+    plane(back - front, H, [-W, H / 2, (front + back) / 2], [0, Math.PI / 2, 0]);
+    plane(back - front, H, [W, H / 2, (front + back) / 2], [0, -Math.PI / 2, 0]);
+  }
 
   /* ---------------------------------------------------------------- glass */
   const glass = new THREE.ShaderMaterial({
@@ -464,6 +524,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       sun.set(beam.uBeam.value.r, beam.uBeam.value.g, beam.uBeam.value.b).multiplyScalar((facing / 0.85) * open * 0.6);
       sky.multiplyScalar(open);
       bulb.setScalar(lamp * 1.25);
+      dial.uniforms.uLume.value = l.night;
       glow.set(screen.r, screen.g, screen.b).multiplyScalar(0.9);
       shine();
       const key = [...lights.value.flatMap((c) => c.toArray()), dir.x, l.now.weather.cloud].map((c) => c.toFixed(2)).join();
@@ -477,7 +538,8 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       opened = open;
       shine();
     },
-    update(seconds, puff) {
+    update(seconds, puff, hours) {
+      dial.uniforms.uHours.value = hours;
       coffee.uniforms.uTime.value = seconds;
       steam.uniforms.uTime.value = seconds;
       steam.uniforms.uPuff.value = puff;
