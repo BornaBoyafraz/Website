@@ -10,6 +10,7 @@ import {
   type Category,
 } from "./projectCategory";
 import { getProjectImage } from "./projectImages";
+import { PROJECT_STORIES, type ProjectStory } from "./projectStories";
 import { slugifyRepoName } from "./slug";
 import { WORKING_ON_PROJECTS } from "./workingOn";
 
@@ -26,6 +27,8 @@ export type CityProject = {
   thumbnail: string | null;
   language: string | null;
   links: ProjectLink[];
+  /** What it is and how it works, for its own page; null where nothing is written yet */
+  story: ProjectStory | null;
 };
 
 type Dates = { startDate: string; endDate?: string };
@@ -108,7 +111,7 @@ function defaultLinks(project: ManualProject): ProjectLink[] {
   return links;
 }
 
-type Draft = Omit<CityProject, "sign" | "color">;
+type Draft = Omit<CityProject, "sign" | "color" | "story">;
 
 function fromManual(project: ManualProject, repo?: ProjectData): Draft {
   return {
@@ -169,6 +172,7 @@ export function buildCityProjects(repos: ProjectData[]): CityProject[] {
       line.toUpperCase()
     ),
     color: CATEGORY_COLOR[draft.categories[0]],
+    story: PROJECT_STORIES[draft.id] ?? null,
   }));
 }
 

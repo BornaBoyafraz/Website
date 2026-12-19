@@ -1,0 +1,1090 @@
+/* A project's page: what you read once you stand in its gallery. The 3D room shows through the
+   first screen; the rest is set on an exhibition wall that stands in that room. Bungee is kept for
+   the signs, Overpass says everything else. --c is the project's own colour. */
+
+.panel {
+  --plaster: #17100f;
+  --light: #fbf1e0;
+  --soft: #d3c5b1;
+  /* the words keep to one measure on a very wide screen, and everything lines up with them */
+  --side: max(clamp(18px, 4.4vw, 84px), (100vw - 1560px) / 2);
+  --bar: 50px;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  color: var(--light);
+  background: transparent;
+  scrollbar-color: #5a4a42 transparent;
+  scroll-padding-top: calc(var(--bar) + 20px);
+}
+
+.panel::backdrop {
+  background: linear-gradient(270deg, rgb(12 8 8 / 0.58), rgb(12 8 8 / 0.4) 40%, rgb(12 8 8 / 0.08) 74%);
+}
+
+/* no room around it yet, or none at all: the same wall, lit the same way */
+html:not(.live) .panel,
+.live:not(.ready) .panel,
+.live.no-room .panel {
+  background:
+    radial-gradient(52% 70% at 74% 34%, rgb(255 205 150 / 0.13), transparent),
+    radial-gradient(40% 60% at 22% 26%, rgb(255 205 150 / 0.08), transparent),
+    linear-gradient(transparent 82%, color-mix(in srgb, var(--c, #ffb81c) 22%, transparent) 88%, transparent 88.2%),
+    linear-gradient(#17100f 88%, #0c0808 88%);
+}
+
+/* the page underneath would show through it */
+.live.panel-open main,
+.live.panel-open.in-building .bar {
+  opacity: 0;
+}
+
+.panel :focus-visible {
+  outline-color: var(--tungsten);
+}
+
+.panel h2:focus {
+  outline: none;
+}
+
+.panel :is(h3, h4) {
+  font-family: var(--font-text), "Helvetica Neue", Arial, sans-serif;
+  font-weight: 800;
+}
+
+/* -------------------------------------------------------------- controls */
+
+/* over the bar of the page itself, and as calm */
+.panel-top {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--bar);
+  padding: 0 calc(var(--side) - 12px);
+  background: #0d0909;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.panel-top > span {
+  display: flex;
+  align-items: center;
+}
+
+.panel-top button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  transition: color 0.15s ease-out;
+}
+
+.panel-top button:hover {
+  color: var(--c);
+}
+
+.panel-top button:focus-visible {
+  outline-offset: -4px;
+}
+
+.panel-top svg {
+  flex: none;
+  width: 20px;
+}
+
+.panel-count {
+  min-width: 4.6em;
+  color: var(--soft);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* -------------------------------------------------------- the first screen */
+
+/* the sign across the top; the words and the print share the wall below it */
+.hall {
+  display: grid;
+  /* the print on the left, as it hangs in the room, and the words on the bare wall beside it */
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: clamp(32px, 5vw, 92px);
+  row-gap: clamp(18px, 3.4vh, 36px);
+  /* the top of the wall behind shows, so it is clear that there is more */
+  min-height: calc(100vh - var(--bar) - 44px);
+  min-height: calc(100dvh - var(--bar) - 44px);
+  margin: 0 auto;
+  padding: clamp(20px, 4vh, 44px) var(--side) clamp(22px, 4vh, 44px);
+  isolation: isolate;
+}
+
+.hall h2 {
+  grid-column: 1 / -1;
+  font-size: 20px;
+}
+
+/* the sign from outside, come inside: pale tubes, their colour on the wall around them */
+.neon {
+  display: block;
+  font-family: var(--font-sign), Impact, sans-serif;
+  color: color-mix(in srgb, var(--c) 34%, #fffaf0);
+  line-height: 0.96;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-shadow:
+    0 0 0.03em color-mix(in srgb, var(--c) 70%, #fff),
+    0 0 0.1em var(--c),
+    0 0 0.34em color-mix(in srgb, var(--c), transparent 35%),
+    0 0 0.9em color-mix(in srgb, var(--c), transparent 62%);
+}
+
+.neon > span {
+  display: block;
+}
+
+/* a quarter of the screen high, unless its longest line needs the width: Bungee's capitals are about 0.72 em wide */
+.hall .neon {
+  font-size: min(24vh / (var(--lines) * 0.98), 190px, 88vw / (var(--letters) * 0.74));
+}
+
+.titled {
+  --title: 48px;
+}
+
+.hall-title {
+  display: block;
+  width: fit-content;
+  margin-top: 12px;
+  font-family: var(--font-text), "Helvetica Neue", Arial, sans-serif;
+  font-size: clamp(20px, 2vw, 30px);
+  font-weight: 700;
+  line-height: 1.22;
+  text-wrap: balance;
+}
+
+.hall-words {
+  grid-row: 2;
+  grid-column: 2;
+  align-self: end;
+  padding-bottom: 6px;
+}
+
+.lede {
+  max-width: 24em;
+  font-size: clamp(21px, 2.05vw, 33px);
+  font-weight: 500;
+  line-height: 1.32;
+  text-wrap: pretty;
+}
+
+/* whatever the room shows behind them, the words stand in shade with no edge to it */
+.hall-words,
+.hall-title {
+  position: relative;
+}
+
+.hall-words::before,
+.hall-title::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -14px -26px;
+  background: rgb(12 8 8 / 0.64);
+  filter: blur(20px);
+}
+
+/* a project without a story says its description from GitHub, however long that is */
+.lede.long {
+  max-width: 30em;
+  font-size: clamp(18px, 1.45vw, 23px);
+  line-height: 1.45;
+}
+
+.panel-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: clamp(20px, 3.4vh, 36px);
+}
+
+.panel-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 22px;
+  border: 2px solid color-mix(in srgb, var(--c) 70%, #fff);
+  background: rgb(13 9 9 / 0.72);
+  font-weight: 800;
+  line-height: 1.15;
+  text-decoration: none;
+  transition:
+    background-color 0.18s ease-out,
+    color 0.18s ease-out,
+    box-shadow 0.18s ease-out;
+}
+
+.panel-links a:first-child {
+  border-color: var(--c);
+  background: var(--c);
+  color: #140d0d;
+}
+
+.panel-links a:hover {
+  background: color-mix(in srgb, var(--c) 30%, #fff);
+  color: #140d0d;
+  box-shadow: 0 0 26px color-mix(in srgb, var(--c), transparent 45%);
+}
+
+.hung {
+  display: flex;
+  flex-direction: column;
+  grid-row: 2;
+  grid-column: 1;
+  align-self: end;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+/* In the gallery the picture on the wall is this very print (run.ts stands you where it falls on this place):
+   the page leaves the place free, and the first screen stays where it is while the rest comes up in front of it */
+.on-the-wall .print {
+  visibility: hidden;
+}
+
+@media (min-width: 900px) and (min-height: 620px) and (min-aspect-ratio: 23/20) {
+  /* (room for its frame) */
+  .live .hung {
+    gap: 28px;
+  }
+}
+
+.on-the-wall .hall {
+  position: sticky;
+  top: var(--bar);
+}
+
+/* a print on board, with a lamp above it */
+.print {
+  display: block;
+  position: relative;
+  /* as large as the rest of the first screen leaves it, but always a picture */
+  width: min(100%, max(300px, (76vh - var(--bar) - 234px - var(--title, 0px)) * 1.5));
+  aspect-ratio: 3 / 2;
+  background: #140d0d;
+  box-shadow:
+    0 0 0 1px rgb(255 226 190 / 0.16),
+    0 2px 3px rgb(0 0 0 / 0.5),
+    0 34px 50px -18px rgb(0 0 0 / 0.85);
+}
+
+.print canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.print::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(90% 80% at 50% -8%, rgb(255 222 180 / 0.2), transparent 72%);
+}
+
+.card {
+  position: relative;
+  padding: 12px 18px 11px;
+  background: #f3e9d8;
+  color: #2a1c18;
+  font-size: 15px;
+  line-height: 1.42;
+  box-shadow: 0 8px 16px -6px rgb(0 0 0 / 0.7);
+}
+
+.card div:first-child {
+  font-weight: 800;
+}
+
+/* ---------------------------------------------------------------- the wall */
+
+/* a very long word breaks rather than leave the screen */
+.exhibit :is(p, li, dd, dt, h4) {
+  overflow-wrap: break-word;
+}
+
+/* an exhibition wall of dark plaster, standing in the room with a strip of the project's light along its top */
+.wall {
+  --gutter: clamp(0px, 2.4vw, 46px);
+  /* plaster has a grain of its own */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.5 .62' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 .86 0 0 0 0 .72 .24 0 0 0 -.08'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+  position: relative;
+  z-index: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: clip;
+  gap: clamp(64px, 10vh, 120px);
+  margin: 0 var(--gutter);
+  padding: clamp(56px, 10vh, 112px) calc(var(--side) - var(--gutter)) clamp(64px, 11vh, 120px);
+  border-top: 3px solid color-mix(in srgb, var(--c) 45%, #fff);
+  background:
+    linear-gradient(color-mix(in srgb, var(--c), transparent 80%), transparent 150px),
+    var(--grain),
+    var(--plaster);
+  box-shadow:
+    0 -6px 34px color-mix(in srgb, var(--c), transparent 55%),
+    0 40px 80px rgb(0 0 0 / 0.6);
+}
+
+/* a lamp in the ceiling over every part: the light falls in an arch, the way it does on any gallery wall */
+.wall > * {
+  position: relative;
+}
+
+.wall > *::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: clamp(-96px, -8vh, -50px);
+  left: -8%;
+  width: 62%;
+  height: 620px;
+  background: radial-gradient(closest-side at 50% 42%, rgb(255 206 150 / 0.17), rgb(255 200 144 / 0.1) 45%, rgb(255 196 140 / 0.03) 80%, transparent);
+  pointer-events: none;
+}
+
+.wall > .how::before {
+  right: -6%;
+  left: auto;
+  width: 76%;
+}
+
+.wall h3 {
+  font-size: clamp(28px, 2.9vw, 44px);
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+}
+
+/* beside the words: the project's own picture, or what there is to count */
+.why {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  grid-template-areas: "title words" "picture words" "picture facts";
+  grid-template-rows: auto 1fr auto;
+  gap: 34px clamp(32px, 6vw, 110px);
+}
+
+.why.no-picture {
+  grid-template-areas: "title words" "facts words";
+  grid-template-rows: auto 1fr;
+}
+
+.why h3 {
+  grid-area: title;
+}
+
+.why-words {
+  grid-area: words;
+  display: grid;
+  align-content: start;
+  gap: 1.2em;
+  max-width: 62ch;
+  color: var(--soft);
+  font-size: clamp(18px, 1.15vw, 22px);
+  line-height: 1.6;
+}
+
+/* the first paragraph is the answer, the rest goes into it */
+.why-words p:first-child {
+  color: var(--light);
+  font-size: clamp(21px, 1.9vw, 28px);
+  font-weight: 500;
+  line-height: 1.42;
+  text-wrap: pretty;
+}
+
+.own-picture {
+  grid-area: picture;
+  position: relative;
+  align-self: start;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px rgb(255 226 190 / 0.14),
+    0 24px 36px -16px rgb(0 0 0 / 0.9);
+}
+
+.own-picture img {
+  object-fit: cover;
+}
+
+.facts {
+  grid-area: facts;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 26px 28px;
+  padding-top: 8px;
+}
+
+.facts div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+}
+
+.facts dd {
+  color: var(--c);
+  font-size: clamp(32px, 3.5vw, 54px);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+/* a value in words needs the whole line */
+.facts .wordy {
+  grid-column: 1 / -1;
+}
+
+.facts .wordy dd {
+  font-size: clamp(26px, 2.3vw, 36px);
+}
+
+.facts dt {
+  max-width: 17em;
+  margin-top: 8px;
+  color: var(--soft);
+  font-size: 17px;
+  line-height: 1.35;
+}
+
+/* the steps run along the wall, joined by one tube of light */
+.how ol {
+  display: grid;
+  grid-template-columns: repeat(var(--steps), minmax(0, 1fr));
+  margin: clamp(26px, 4vh, 44px) 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.how li {
+  position: relative;
+  padding-right: clamp(18px, 2.2vw, 40px);
+  counter-increment: step;
+}
+
+.how li::before {
+  content: counter(step);
+  display: block;
+  font-family: var(--font-sign), Impact, sans-serif;
+  font-size: 54px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--c) 40%, #fffaf0);
+  text-shadow:
+    0 0 6px var(--c),
+    0 0 22px color-mix(in srgb, var(--c), transparent 45%);
+}
+
+.how li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 25px;
+  right: 16px;
+  left: 62px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c) 55%, #fffaf0);
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--c), transparent 30%);
+}
+
+.how h4 {
+  margin: 18px 0 8px;
+  font-size: clamp(21px, 1.45vw, 26px);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.how p {
+  color: var(--soft);
+  font-size: clamp(17px, 1.02vw, 19px);
+  line-height: 1.5;
+}
+
+.last {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 56px clamp(32px, 6vw, 110px);
+}
+
+.can ul {
+  display: grid;
+  gap: 18px;
+  margin-top: 28px;
+}
+
+/* each with its own small lamp */
+.can li {
+  position: relative;
+  padding-left: 32px;
+  font-size: clamp(19px, 1.6vw, 23px);
+  font-weight: 500;
+  line-height: 1.36;
+}
+
+.can li::before {
+  content: "";
+  position: absolute;
+  top: 0.42em;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--c) 50%, #fffaf0);
+  box-shadow: 0 0 12px 2px var(--c);
+}
+
+.made ul {
+  margin-top: 24px;
+}
+
+.made li {
+  font-size: max(18px, clamp(30px, 3.2vw, 46px) * pow(0.88, var(--i)));
+  font-weight: calc(800 - var(--i) * 50);
+  line-height: 1.24;
+}
+
+/* --------------------------------------------------------------- next door */
+
+/* the street at night, seen from the pavement */
+.next-door {
+  --pavement: 96px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
+  align-items: end;
+  gap: 10px;
+  padding: 56px 0 0;
+  background:
+    linear-gradient(transparent calc(100% - var(--pavement)), #57504b calc(100% - var(--pavement)) calc(100% - var(--pavement) + 3px), #2d2927 calc(100% - var(--pavement) + 3px) calc(100% - 22px), #6a625b calc(100% - 22px) calc(100% - 18px), #0e0c0e calc(100% - 18px)),
+    linear-gradient(#070812, #151b33);
+}
+
+.house {
+  --stone: #4a2620;
+  --trim: #6b5347;
+  position: relative;
+  display: block;
+  width: 100%;
+  padding-bottom: var(--pavement);
+  container-type: inline-size;
+}
+
+.house[data-built="1"] {
+  --stone: #46403a;
+  --trim: #7b7064;
+}
+
+.house[data-built="2"] {
+  --stone: #2c3340;
+  --trim: #59606d;
+}
+
+.front {
+  position: relative;
+  display: block;
+  height: clamp(400px, 62vh, 600px);
+  border-top: 16px solid var(--trim);
+  background:
+    radial-gradient(70% 46% at 50% 44%, color-mix(in srgb, var(--c), transparent 76%), transparent),
+    radial-gradient(60% 40% at 50% 100%, rgb(255 190 110 / 0.22), transparent),
+    linear-gradient(rgb(6 7 16 / 0.62), transparent 55%),
+    repeating-linear-gradient(#0000 0 12px, rgb(0 0 0 / 0.3) 12px 14px),
+    repeating-linear-gradient(90deg, #0000 0 37px, rgb(0 0 0 / 0.16) 37px 39px),
+    var(--stone);
+}
+
+.house:first-child:not(:last-child) .front {
+  height: clamp(350px, 53vh, 520px);
+}
+
+.windows {
+  position: absolute;
+  inset: 0 5% auto;
+  display: flex;
+  justify-content: space-between;
+  height: 19%;
+}
+
+.windows i {
+  width: 11%;
+  border-bottom: 7px solid var(--trim);
+  background:
+    linear-gradient(90deg, transparent 47%, #1c1513 47% 53%, transparent 53%),
+    linear-gradient(transparent 40%, #1c1513 40% 46%, transparent 46%),
+    linear-gradient(120deg, #1d2440 30%, #11152a 31%);
+}
+
+.windows i.lit {
+  background:
+    linear-gradient(90deg, transparent 47%, #1c1513 47% 53%, transparent 53%),
+    linear-gradient(transparent 40%, #1c1513 40% 46%, transparent 46%),
+    linear-gradient(#ffd795, #c17f38);
+}
+
+/* its sign, between the windows and the doors */
+.house .neon {
+  position: absolute;
+  inset: 23% 0 auto;
+  display: grid;
+  place-content: center;
+  height: 24%;
+  text-align: center;
+  font-size: min(86cqi / (var(--letters) * 0.74), 13vh / (var(--lines) * 1.15), 96px);
+}
+
+/* the way in: its own gallery behind two panes of glass, which slide apart for whoever comes near */
+.doors {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  display: flex;
+  width: min(74%, 340px);
+  height: 48%;
+  overflow: hidden;
+  border: solid #120d0c;
+  border-width: 10px 10px 0;
+  background:
+    radial-gradient(64% 60% at 50% 30%, rgb(255 214 160 / 0.5), transparent),
+    linear-gradient(#4a3528 86%, #8a6a4c 86%);
+  box-shadow:
+    0 0 70px 4px rgb(255 190 110 / 0.3),
+    0 -4px 0 color-mix(in srgb, var(--c) 60%, #fffaf0),
+    0 -4px 26px 2px color-mix(in srgb, var(--c), transparent 20%);
+  transform: translateX(-50%);
+}
+
+.doors .print {
+  position: absolute;
+  top: 18%;
+  left: 21%;
+  width: 58%;
+  animation: none;
+}
+
+.doors i {
+  position: relative;
+  flex: 1;
+  border: solid #120d0c;
+  border-width: 0 4px;
+  background: linear-gradient(112deg, rgb(255 236 210 / 0.2) 22%, rgb(255 236 210 / 0.05) 22.5% 44%, rgb(255 236 210 / 0.15) 44.5% 52%, rgb(255 236 210 / 0.04) 52.5%);
+  transition: transform 0.45s cubic-bezier(0.3, 0, 0.1, 1);
+}
+
+.house:is(:hover, :focus-visible) .doors i:nth-of-type(1) {
+  transform: translateX(-84%);
+}
+
+.house:is(:hover, :focus-visible) .doors i:nth-of-type(2) {
+  transform: translateX(84%);
+}
+
+/* said on the pavement, in the light from the door */
+.house-name {
+  position: absolute;
+  inset: auto 0 0;
+  display: block;
+  height: var(--pavement);
+  padding: 13px 12px 0;
+  background: radial-gradient(min(46%, 260px) 74px at 50% 0, rgb(255 190 110 / 0.34), transparent);
+  color: #e8dac4;
+  font-size: 15px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.house-name b {
+  display: block;
+  overflow: hidden;
+  color: var(--light);
+  font-size: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.house:hover b {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+/* the ring goes over the front, not behind it */
+.house:focus-visible {
+  outline: none;
+}
+
+.house:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 3px solid var(--tungsten);
+}
+
+/* ---------------------------------------------------------------- arriving */
+
+/* the camera is still on its way: nothing is said before it stops */
+.live.ready:not(.in-building) .panel {
+  pointer-events: none;
+}
+
+.live.ready:not(.in-building) :is(.panel-top, .exhibit),
+.live.ready:not(.in-building) .panel::backdrop {
+  opacity: 0;
+}
+
+.live.ready.in-building .panel::backdrop {
+  animation: show 0.5s ease-out backwards;
+}
+
+/* once, under a second: the sign starts, the lamp over the print comes on, then the words */
+.panel-top,
+.hall-title,
+.hall-words,
+.card,
+.wall {
+  animation: show 0.4s ease-out 0.4s backwards;
+}
+
+.hall .neon {
+  animation: start 0.62s linear backwards;
+}
+
+.print {
+  animation: lamp 0.6s ease-out 0.22s backwards;
+}
+
+/* the next project is already in this room: its words simply cross over */
+.exhibit.switched {
+  animation: show 0.22s ease-out;
+}
+
+.exhibit.switched * {
+  animation: none;
+}
+
+.exhibit.going,
+.panel.leaving :is(.exhibit, .panel-top),
+.panel.leaving::backdrop {
+  opacity: 0;
+  transition: opacity 0.13s ease-in;
+}
+
+html:not(.live) .panel.leaving {
+  opacity: 0;
+  transition: opacity 0.24s ease-in;
+}
+
+@keyframes show {
+  from {
+    opacity: 0;
+  }
+}
+
+/* the way a neon tube starts */
+@keyframes start {
+  0%,
+  17%,
+  31% {
+    opacity: 0.12;
+    text-shadow: none;
+  }
+  18%,
+  24% {
+    opacity: 0.85;
+  }
+  46% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes lamp {
+  from {
+    opacity: 0;
+    filter: brightness(0.3);
+  }
+}
+
+/* ------------------------------------------------------- tall screens */
+
+@media (max-aspect-ratio: 9/10), (max-width: 620px) {
+  .panel::backdrop {
+    background: rgb(12 8 8 / 0.58);
+  }
+
+  /* one after the other: the sign, the print, what it is, where to go */
+  .hall {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: clamp(16px, 2.4vh, 30px);
+    padding-block: clamp(18px, 3vh, 40px) clamp(24px, 4vh, 48px);
+  }
+
+  .hall .neon {
+    font-size: min(11vh, 92vw / (var(--letters) * 0.76));
+  }
+
+  .hall-words,
+  .hung {
+    align-self: stretch;
+  }
+
+  .hung {
+    order: 1;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .hall-words {
+    order: 2;
+    padding: 0;
+  }
+
+  .print {
+    width: 100%;
+  }
+
+  .card {
+    align-self: flex-end;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 14px;
+    margin-top: 12px;
+    padding: 8px 14px 7px;
+  }
+
+  .lede {
+    max-width: none;
+    font-size: clamp(21px, 3.4vw, 30px);
+  }
+}
+
+/* a phone on its side, or a page zoomed in: the print moves up beside the sign */
+@media (max-height: 520px) and (min-aspect-ratio: 9/10) and (min-width: 621px) {
+  .hall {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    row-gap: 14px;
+    padding-block: 16px 20px;
+  }
+
+  .hall h2 {
+    grid-column: 1;
+  }
+
+  .hall .neon {
+    font-size: min(22vh / (var(--lines) * 0.98), 46vw / (var(--letters) * 0.76));
+  }
+
+  .hall-title {
+    margin-top: 6px;
+    font-size: 16px;
+  }
+
+  .hall-words {
+    grid-column: 1;
+    align-self: start;
+  }
+
+  .lede {
+    font-size: 18px;
+  }
+
+  .panel-links {
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .panel-links a {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .hung {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+    gap: 10px;
+  }
+
+  .print {
+    width: min(100%, 76vh);
+  }
+
+  .card {
+    padding: 7px 12px 6px;
+  }
+}
+
+/* a short phone: a smaller print, so that the way to the project itself is on the first screen */
+@media (max-aspect-ratio: 9/10) and (max-height: 720px) {
+  .hall {
+    gap: 12px;
+    padding-block: 14px 18px;
+  }
+
+  .print {
+    width: 80%;
+    margin-inline: auto;
+  }
+
+  .card {
+    align-self: center;
+    margin-top: 8px;
+    font-size: 14px;
+  }
+
+  .lede {
+    font-size: 19px;
+  }
+
+  .panel-links {
+    margin-top: 14px;
+  }
+}
+
+@media (max-aspect-ratio: 9/10), (max-width: 900px) {
+  .why {
+    display: block;
+  }
+
+  .why > * + * {
+    margin-top: 28px;
+  }
+
+  .facts {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+
+  /* the tube turns and runs down the wall */
+  .how ol {
+    display: block;
+  }
+
+  .how li {
+    min-height: 92px;
+    padding: 4px 0 30px 64px;
+  }
+
+  .how li::before {
+    position: absolute;
+    top: 0;
+    left: 0;
+    font-size: 44px;
+  }
+
+  .how li:not(:last-child)::after {
+    top: 54px;
+    right: auto;
+    bottom: 10px;
+    left: 18px;
+    width: 4px;
+    height: auto;
+  }
+
+  .how h4 {
+    margin-top: 6px;
+  }
+
+  .how p {
+    max-width: 60ch;
+    font-size: 18px;
+  }
+}
+
+/* a phone: the arrows alone say Previous and Next, the front next door is the only one there is room for */
+@media (max-width: 700px) {
+  .panel-top {
+    font-size: 16px;
+  }
+
+  .panel-word {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .panel-top button {
+    padding: 0 8px;
+  }
+
+  .panel-count {
+    min-width: 4em;
+  }
+
+  .panel-links a {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding-inline: 16px;
+  }
+
+  .wall {
+    --gutter: 0px;
+  }
+
+  .last {
+    display: block;
+  }
+
+  .last > * + * {
+    margin-top: 64px;
+  }
+
+  .made li {
+    font-size: max(18px, 36px * pow(0.9, var(--i)));
+  }
+
+  /* four windows are enough for a narrow front */
+  .windows i {
+    width: 18%;
+  }
+
+  .windows i:nth-child(n + 5) {
+    display: none;
+  }
+
+  .next-door {
+    display: block;
+  }
+
+  .house:first-child:not(:last-child) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel,
+  .panel *,
+  .panel::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
+}

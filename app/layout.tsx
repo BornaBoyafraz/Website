@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { FIRST } from "@/components/scene/sky/first";
 import { signFont, textFont } from "./fonts";
 import "./globals.css";
+import "./project.css";
 
 const SITE_URL = "https://bornaba.com";
 const SITE_TITLE = "Borna B. Afraz — Software Developer";

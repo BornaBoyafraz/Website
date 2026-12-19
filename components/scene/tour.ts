@@ -35,6 +35,13 @@ export type Layout = {
   share: Record<BoardId, number>;
 };
 
+/** Centre line of King Street (see public/scene/city/city.json). */
+const KING = { x0: -1980, x1: 1580, y0: 503.72, y1: 488.88, bend: -9 };
+export const street = (x: number) => {
+  const k = (x - KING.x0) / (KING.x1 - KING.x0);
+  return KING.y0 + (KING.y1 - KING.y0) * k + KING.bend * 4 * k * (1 - k);
+};
+
 /** The MacBook's display in the room: top left, top right, bottom right, bottom left. */
 export const DISPLAY = [
   [-0.23778, 0.98156, -0.48584],
@@ -70,10 +77,16 @@ export function roomPoint(p: { x: number; y: number; up: number }) {
   const dy = p.y - HOME.y;
   return { x: dx * Math.cos(a) - dy * Math.sin(a), y: p.up - HOME.up, z: -(dx * Math.sin(a) + dy * Math.cos(a)) };
 }
-/** Inside the room itself, behind the window glass. */
+/** Inside the home: the room behind the window glass, or the kitchen behind its back door. */
 export function inside(p: { x: number; y: number; up: number }) {
   const r = roomPoint(p);
-  return r.x > -2.4 && r.x < 2.4 && r.y > 0 && r.y < 2.75 && r.z > -0.95 && r.z < 3.4;
+  if (r.y <= 0 || r.y >= 2.75) return false;
+  return (r.x > -2.4 && r.x < 2.4 && r.z > -0.95 && r.z < 3.4) || inKitchen(p);
+}
+/** In the kitchen, behind the room's back door. */
+export function inKitchen(p: { x: number; y: number; up: number }) {
+  const r = roomPoint(p);
+  return r.x > -0.6 && r.x < 3.4 && r.z >= 3.4 && r.z < 7.4 && r.y > 0 && r.y < 2.75;
 }
 /** Under the tower, in plan coordinates. */
 export function inTower(x: number, y: number, margin = 0) {
@@ -90,6 +103,47 @@ export const inRoom = (x: number, y: number, z: number, turn: number, tilt: numb
   tilt,
   fov,
 });
+
+/** The street door of a project's building: the middle of the doorway on the ground, the way you look as you walk in,
+ * and how far out from it nothing drives */
+export type Door = { id: string; x: number; y: number; up: number; turn: number; clear: number };
+/** A place by a door, in metres from it: x to the right as you walk in, y up, z out into the street (so -z is inside) */
+export const atDoor = (d: Door, x: number, y: number, z: number, turn: number, tilt: number, fov: number): Pose => {
+  const a = rad(d.turn);
+  return { x: d.x - Math.sin(a) * z + Math.cos(a) * x, y: d.y - Math.cos(a) * z - Math.sin(a) * x, up: d.up + y, turn: d.turn + turn, tilt, fov };
+};
+/** The other way: a plan point in metres from a door */
+export function doorPoint(d: Door, p: { x: number; y: number; up: number }) {
+  const a = rad(d.turn);
+  const dx = p.x - d.x;
+  const dy = p.y - d.y;
+  return { x: dx * Math.cos(a) - dy * Math.sin(a), y: p.up - d.up, z: -(dx * Math.sin(a) + dy * Math.cos(a)) };
+}
+/** The picture on the gallery's back wall, in metres from the door (see gallery.ts) */
+const HUNG = { x: -2, y: 1.82, z: -12.455, wide: 3.6 };
+/**
+ * Where you stand inside, to read about the project: where the picture on the wall falls exactly on the place the
+ * page keeps for it (`slot`, pixels), so that the two are one. Without such a place, before the bare wall beside it.
+ */
+export function galleryPose(d: Door, l: Layout, slot: { x: number; y: number; wide: number } | null): Pose {
+  if (!slot) {
+    // the page shows the picture itself: stand, and on a wide screen look, so far to the right that the one on the
+    // wall does not show beside it
+    const deepIn = -6.3;
+    const back = deepIn - HUNG.z;
+    const edge = HUNG.x + HUNG.wide / 2 + 0.15;
+    if (l.portrait) return atDoor(d, Math.min(3.4, Math.max(1.95, edge + back * Math.tan(rad(62 / 2)) * (l.w / l.h))), 1.62, deepIn, 0, 2, 62);
+    const x = 2.6;
+    const side = deg(Math.atan(Math.tan(rad(46 / 2)) * (l.w / l.h)));
+    return atDoor(d, x, 1.62, deepIn, Math.max(0, side - deg(Math.atan((x - edge) / back))), 2, 46);
+  }
+  const fov = 50;
+  const lens = l.h / 2 / Math.tan(rad(fov / 2));
+  const far = Math.min(9.5, Math.max(4.4, (HUNG.wide * lens) / slot.wide));
+  const eye = 1.8;
+  const x = Math.min(3.4, Math.max(-3.4, HUNG.x - ((slot.x - l.w / 2) * far) / lens));
+  return atDoor(d, x, eye, HUNG.z + far, 0, deg(Math.atan((HUNG.y - eye) / far) + Math.atan((slot.y - l.h / 2) / lens)), fov);
+}
 
 /** Looking at the desk. Narrow screens stand closer and look a little down. */
 export function deskPose({ w, h, portrait }: Layout, night = false): Pose {
@@ -143,9 +197,23 @@ export function boardPose(l: Layout, id: BoardId): Pose {
 
 /* ------------------------------------------------------------- keyframes */
 
-type Key = Pose & { s: number; open: number };
-export type Moment = Pose & { open: number };
-const FIELDS = ["x", "y", "up", "turn", "tilt", "fov", "open"] as const;
+/**
+ * What else a moment holds besides where the eye is. The hands' work each runs from 0 to 4 (see hand.ts):
+ * `hand` the window's lever and sash (left), `grab` the desk chair (right), `sip` the mug to the lips
+ * (right), `knob` the kitchen door (left), `carafe` the coffee pot (left), `take` the mug by its handle to
+ * carry it (right). `chair`: 0 at the desk with you in it, 1 pulled out, 2 pushed in. `door` 0 shut to 1
+ * open. `carry` 0 the mug where it stands to 1 held in front of you; `cupAt` where it stands: 0 the desk,
+ * 1 the kitchen worktop. `pour` 0..1 the carafe tipped over the mug. `step` counts footsteps, `land` is
+ * coming down onto your feet: from -1 in the air, 0 as the soles touch, to 1 standing. `gate` 0 shut to 1
+ * open: the glass doors of a project's building.
+ */
+export const ACTS = ["hand", "grab", "sip", "chair", "knob", "carafe", "take", "door", "carry", "cupAt", "pour", "step", "land", "gate"] as const;
+export type Act = (typeof ACTS)[number];
+/** Out in the city the chair is pushed in at home; everything else rests at 0 */
+export const AT_REST: Record<Act, number> = { hand: 0, grab: 0, sip: 0, chair: 2, knob: 0, carafe: 0, take: 0, door: 0, carry: 0, cupAt: 0, pour: 0, step: 0, land: 0, gate: 0 };
+type Key = Pose & { s: number; open: number } & Record<Act, number>;
+export type Moment = Pose & { open: number } & Partial<Record<Act, number>>;
+const FIELDS = ["x", "y", "up", "turn", "tilt", "fov", "open", ...ACTS] as const;
 
 /** Smooth, never overshooting, through every key (monotone cubic). */
 export class Route {
@@ -173,7 +241,7 @@ export class Route {
     const q = keys[i + 1];
     const h = Math.max(1e-6, q.s - p.s);
     const k = (x - p.s) / h;
-    const out = {} as Moment;
+    const out = {} as Moment & Record<Act, number>;
     for (const f of FIELDS) {
       const m = this.slopes[f];
       out[f] =
@@ -207,6 +275,20 @@ export type Marks = {
 };
 export type SignPlace = { x: number; y: number; side: 1 | -1; wide: number };
 
+/** Opening the window by hand: (share of the first screen, pose, how open, how far the hand has got,
+ * where the chair is: pushed back as you stand, and in again behind you). Standing to the right of the
+ * window's post and tall over the desk lamp, so the arm reaches past the one and over the other; the hand gives the sash a push and lets
+ * it swing. */
+export function opening(lens: number): [number, Pose, number, number, number][] {
+  return [
+    [0.3, inRoom(0.66, 1.66, -0.36, -7, -18, lens), 0, 1, 1],
+    [0.4, inRoom(0.68, 1.66, -0.39, -7, -17, lens), 0, 2, 1],
+    [0.5, inRoom(0.72, 1.65, -0.45, -4, -14, lens), 0.2, 3, 1.5],
+    [0.62, inRoom(0.81, 1.64, -0.55, -1, -9, lens), 0.66, 4, 2],
+    [0.76, inRoom(0.9, 1.65, -0.78, 0, -6, lens), 1, 4, 2],
+  ];
+}
+
 /** How long a board holds the view, in screens of scrolling */
 const REST = 0.24;
 
@@ -219,25 +301,26 @@ export function planRoute(
   const H = l.h;
   const keys: Key[] = [];
   const stops: Stop[] = [];
-  const put = (s: number, p: Pose, open = 1) => keys.push({ ...p, s, open });
+  const put = (s: number, p: Pose, open = 1, hand = 4, chair = 2) => keys.push({ ...p, ...AT_REST, s, open, hand, chair });
   const rest = (from: number, to: number, seconds: number) => stops.push({ from, to, seconds });
   // nobody stands perfectly still
   const drift = (p: Pose, k: number): Pose => ({ ...p, x: p.x + Math.sin(rad(p.turn)) * k, y: p.y + Math.cos(rad(p.turn)) * k });
 
   const desk = deskPose(l);
   const lens = l.portrait ? 62 : 54;
-  put(0, desk, 0);
-  put(H * 0.04, desk, 0);
+  put(0, desk, 0, 0, 0);
+  put(H * 0.04, desk, 0, 0, 0);
   rest(0, H * 0.04, 2.6);
   // a phone is too narrow for the coffee, so it gets a moment of its own
   if (l.portrait) {
     const cup = inRoom(0.3, 1.13, 0.08, 1, -19, 58);
-    put(H * 0.3, cup, 0);
-    put(H * 0.34, cup, 0);
+    put(H * 0.3, cup, 0, 0, 0);
+    put(H * 0.34, cup, 0, 0, 0);
     rest(H * 0.3, H * 0.34, 1.6);
   }
-  put(H * 0.55, inRoom(0.60, 1.50, l.portrait ? 0.1 : -0.1, 4, -7, lens), 0.8);
-  put(H * 0.78, inRoom(0.88, 1.58, -0.62, 1, -6, lens));
+  // up from the chair and over the desk: reach the lever, turn it, push, let go
+  const o = l.portrait ? 0.18 : 0;
+  for (const [s, p, open, hand, chair] of opening(lens)) put(H * (s + o * (1 - s)), p, open, hand, chair);
   // out in the air in front of the tower, with the whole city in view
   const vista = inRoom(2.5, 7, -34, 2, -7, l.portrait ? 66 : 58);
   put(H * 0.97, vista);
@@ -306,10 +389,10 @@ export function planRoute(
   return {
     route: new Route(keys),
     back: new Route([
-      { ...again, s: i0 + 1, open: 0 },
-      { ...again, s: c0 - H * 0.75, open: 0 },
-      { ...reading, s: c0 - H * 0.02, open: 0 },
-      { ...reading, s: c0 + 1, open: 0 },
+      { ...again, ...AT_REST, s: i0 + 1, open: 0, chair: 0 },
+      { ...again, ...AT_REST, s: c0 - H * 0.75, open: 0, chair: 0 },
+      { ...reading, ...AT_REST, s: c0 - H * 0.02, open: 0, chair: 0 },
+      { ...reading, ...AT_REST, s: c0 + 1, open: 0, chair: 0 },
     ]),
     seen: {
       about: [a - H * 0.35, a + H * 0.8],
@@ -320,22 +403,6 @@ export function planRoute(
     stops,
     vista: H * 0.97,
   };
-}
-
-/** Stand in the street in front of a sign, leaving room for the panel. */
-export function signPose(l: Layout, at: THREE.Vector3, size: { wide: number }, street: (x: number) => number, panel: { w: number; h: number }): Pose {
-  const fov = 44;
-  const t = Math.tan(rad(fov / 2));
-  const aspect = l.w / l.h;
-  const freeW = l.portrait ? 1 : Math.max(0.35, 1 - panel.w / l.w);
-  const freeH = l.portrait ? Math.max(0.3, 1 - panel.h / l.h) : 1;
-  const far = Math.max(11, size.wide / (2 * t * aspect * freeW * (l.portrait ? 0.8 : 0.5)));
-  const x = at.x - far;
-  // well out in the street, clear of corners that stick out before the sign
-  const y = mix(-at.z, street(x), l.portrait ? 1.45 : 0.8);
-  const turn = deg(Math.atan2(at.x - x, -at.z - y)) + deg(Math.atan((1 - freeW) * t * aspect));
-  const tilt = deg(Math.atan((at.y - 8) / far)) - deg(Math.atan((1 - freeH) * t)) * (l.portrait ? 1 : 0);
-  return { x, y, up: 8, turn, tilt, fov };
 }
 
 /** Blend two poses, turning the short way round. */

@@ -18,7 +18,7 @@ export function createFall(air: AirUniforms, small: boolean) {
       transparent: true,
       depthWrite: false,
       vertexShader: /* glsl */ `
-        in vec4 aSeed; uniform vec3 uMiddle; uniform float uTime, uAmount, uPixel; uniform vec2 uWind; out vec2 v; out float vFade; out vec3 vW;
+        in vec4 aSeed; uniform vec3 uMiddle; uniform float uTime, uAmount, uPixel; uniform vec2 uWind; uniform vec4 uWayIn; out vec2 v; out float vFade; out vec3 vW;
         const vec3 BOX = vec3(${snow ? "34., 22., 34." : "46., 30., 46."});
         void main() {
           if (aSeed.w > uAmount) { gl_Position = vec4(0., 0., 2., 1.); return; }
@@ -28,7 +28,10 @@ export function createFall(air: AirUniforms, small: boolean) {
                  p.y -= uTime * fall; p.xz += uWind * uTime * 1.6 + vec2(sin(t * (.6 + aSeed.y) + aSeed.z * 40.), cos(t * (.5 + aSeed.z) + aSeed.x * 40.)) * .55;`
               : `float fall = 8.2 + aSeed.x * 2.6; vec3 p = aSeed.xyz * BOX; p.y -= uTime * fall; p.xz += uWind * uTime * 2.4;`
           }
-          p = mod(p - uMiddle + BOX * .5, BOX) - BOX * .5 + uMiddle; vec3 to = p - cameraPosition; float d = length(to);
+          p = mod(p - uMiddle + BOX * .5, BOX) - BOX * .5 + uMiddle;
+          // it does not rain in the building being visited
+          vec2 q = p.xz - uWayIn.xy; float deep = dot(q, uWayIn.zw); if (deep > -.5 && deep < 12.6 && abs(dot(q, vec2(-uWayIn.w, uWayIn.z))) < 4.6 && p.y < 4.4) { gl_Position = vec4(0., 0., 2., 1.); return; }
+          vec3 to = p - cameraPosition; float d = length(to);
           vFade = smoothstep(BOX.x * .5, BOX.x * .3, length(p - uMiddle)) * smoothstep(.6, 2.2, d); v = position.xy;
           ${
             snow
@@ -62,13 +65,14 @@ export function createFall(air: AirUniforms, small: boolean) {
   const ahead = new THREE.Vector3();
   return {
     group,
-    update(camera: THREE.PerspectiveCamera, indoors: boolean, rainy: number, snowy: number, height: number) {
+    /** `indoors` 1 at the desk to 0 out in the air */
+    update(camera: THREE.PerspectiveCamera, indoors: number, rainy: number, snowy: number, height: number) {
       rain.mesh.visible = rainy > 0.01;
       snow.mesh.visible = snowy > 0.01;
       camera.getWorldDirection(ahead).setY(ahead.y * 0.5).normalize();
       for (const [f, amount, reach] of [[rain, rainy, 23], [snow, snowy, 17]] as const) {
         // from the desk, it all falls on the other side of the glass
-        f.uniforms.uMiddle.value.copy(camera.position).addScaledVector(ahead, indoors ? reach + 1.2 : reach * 0.45);
+        f.uniforms.uMiddle.value.copy(camera.position).addScaledVector(ahead, THREE.MathUtils.lerp(reach * 0.45, reach + 1.2, indoors));
         f.uniforms.uAmount.value = Math.min(1, 0.12 + amount * 0.88);
         f.uniforms.uPixel.value = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / height;
       }

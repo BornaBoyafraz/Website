@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { AIR, SHEEN, type AirUniforms } from "./air";
-import { CONDO, FACADE, GLASS, lookOf, MASONRY, packLook, ROW, shopSigns, type Look } from "./facade";
+import { CONDO, FACADE, GLASS, HOLE, lookOf, MASONRY, packLook, ROW, shopSigns, type Look } from "./facade";
 import { createLedges, type Wall } from "./ledges";
 import { createSurfaces, GRAVEL, PANEL, PAVERS, SURFACE, TAR } from "./surfaces";
 
@@ -226,18 +226,20 @@ export function createBuildings(
   );
 
   /* ---- shapes first, colours after: nothing hidden is ever painted */
-  const depthOnly = (vertexShader: string, paints: boolean) =>
+  const depthOnly = (vertexShader: string, paints: boolean, holed = false) =>
     keep(
       new THREE.ShaderMaterial({
-        side: THREE.DoubleSide, colorWrite: paints, vertexShader, fragmentShader: "void main() { gl_FragColor = vec4(1.); }",
+        side: THREE.DoubleSide, colorWrite: paints, vertexShader,
+        uniforms: holed ? { uWayIn: air.uWayIn } : {},
+        fragmentShader: holed ? `varying vec3 vW; ${HOLE} void main() { if (inTheWay(vW)) discard; gl_FragColor = vec4(1.); }` : "void main() { gl_FragColor = vec4(1.); }",
         // Two programs never quite agree on how far away a wall is, even when told to. The outline
         // stands back a little, or the colours that follow would lose to it and leave black holes.
         polygonOffset: !paints, polygonOffsetFactor: 1, polygonOffsetUnits: 16,
       })
     );
-  const wallShape = `${place} invariant gl_Position; void main() { vec2 q, al; float l; vec3 vW = wallPoint(q, l, al); gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
+  const wallShape = `${place} invariant gl_Position; varying vec3 vW; void main() { vec2 q, al; float l; vW = wallPoint(q, l, al); gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
   const capShape = `${capPoint} invariant gl_Position; void main() { vec3 vW = capPoint(); gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
-  const outline = [new THREE.Mesh(quad, depthOnly(wallShape, false)), new THREE.Mesh(tri, depthOnly(capShape, false))];
+  const outline = [new THREE.Mesh(quad, depthOnly(wallShape, false, true)), new THREE.Mesh(tri, depthOnly(capShape, false))];
   outline.forEach((m) => (m.renderOrder = -5));
   const casters = [
     new THREE.Mesh(quad, depthOnly(wallShape, true)),

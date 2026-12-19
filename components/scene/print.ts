@@ -40,6 +40,31 @@ export function printPage(el: HTMLElement, scale: number): HTMLCanvasElement {
       const sh = h / k;
       g.drawImage(node, (node.naturalWidth - sw) * px, (node.naturalHeight - sh) * py, sw, sh, x, y, w, h);
     }
+    // a small drawing: the arrow on a link
+    if (node instanceof SVGSVGElement) {
+      const { width, height, x: left, y: top } = node.viewBox.baseVal;
+      g.save();
+      g.translate(x, y);
+      g.scale(w / (width || 24), h / (height || 24));
+      g.translate(-left, -top);
+      for (const path of Array.from(node.querySelectorAll("path"))) {
+        const look = getComputedStyle(path);
+        const line = new Path2D(path.getAttribute("d") ?? "");
+        g.lineWidth = parseFloat(look.strokeWidth) || 0;
+        g.lineCap = look.strokeLinecap as CanvasLineCap;
+        g.lineJoin = look.strokeLinejoin as CanvasLineJoin;
+        if (look.fill !== "none") {
+          g.fillStyle = look.fill;
+          g.fill(line);
+        }
+        if (look.stroke !== "none") {
+          g.strokeStyle = look.stroke;
+          g.stroke(line);
+        }
+      }
+      g.restore();
+      return;
+    }
     for (const child of Array.from(node.childNodes)) {
       if (child instanceof Element) visit(child);
       else if (child.textContent?.trim()) words(child as Text, css);
@@ -51,14 +76,22 @@ export function printPage(el: HTMLElement, scale: number): HTMLCanvasElement {
     g.textBaseline = "alphabetic";
     const range = document.createRange();
     const text = node.data;
-    for (const word of Array.from(text.matchAll(/\S+/g))) {
+    // (a word with a hyphen in it can be split over two lines)
+    const pieces = Array.from(text.matchAll(/\S+/g)).flatMap((word) => {
       range.setStart(node, word.index!);
       range.setEnd(node, word.index! + word[0].length);
+      if (range.getClientRects().length < 2) return [[word.index!, word[0]] as const];
+      let from = word.index!;
+      return (word[0].match(/[^-]*-+|[^-]+$/g) ?? [word[0]]).map((part) => [(from += part.length) - part.length, part] as const);
+    });
+    for (const [from, word] of pieces) {
+      range.setStart(node, from);
+      range.setEnd(node, from + word.length);
       const [x, y, , h] = place(range.getBoundingClientRect());
       const m = g.measureText("x");
       const up = m.fontBoundingBoxAscent;
       const down = m.fontBoundingBoxDescent;
-      g.fillText(css.textTransform === "uppercase" ? word[0].toUpperCase() : word[0], x, y + (h - up - down) / 2 + up);
+      g.fillText(css.textTransform === "uppercase" ? word.toUpperCase() : word, x, y + (h - up - down) / 2 + up);
     }
   };
   visit(el);

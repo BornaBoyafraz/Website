@@ -1,18 +1,21 @@
 "use client";
 
-import Image, { getImageProps } from "next/image";
+import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import portrait from "@/app/assets/borna.webp";
 import type { CityProject } from "@/lib/cityProjects";
 import { CATEGORY_COLOR } from "@/lib/projectCategory";
 import { WORKING_ON_PROJECTS } from "@/lib/workingOn";
 import { AboutText, ABOUT_TITLE, ContactText, FilterButtons, LatestText, matches, ProjectRows, SkillsList, type Filter } from "./copy";
-import Laptop, { type App } from "./Laptop";
-import ProjectPanel, { COVER_SIZES } from "./ProjectPanel";
+import Laptop, { APPS, Folder, type App } from "./Laptop";
+import ProjectPanel from "./ProjectPanel";
 import type { Run } from "./run";
+import { SiteSheet } from "./Site";
 import type { BoardId, SectionId } from "./tour";
 
 const HASH = "#project-";
+/** The address while a phone shows the MacBook's website on its whole screen */
+const SHEET = "#site";
 const NAV: [SectionId, string][] = [
   ["about", "About"],
   ["skills", "Skills"],
@@ -33,12 +36,24 @@ export default function Portfolio({
   year: number;
 }) {
   const [filter, setFilter] = useState<Filter>("All");
-  const [hovered, setHovered] = useState<string | null>(null);
+  // a sign under the pointer, and one reached with the keyboard: the camera flying to the second can slide others under the first
+  const [pointed, setPointed] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const hovered = focused ?? pointed;
   const [openId, setOpenId] = useState<string | null>(null);
   const [shown, setShown] = useState<CityProject | null>(null);
   const [section, setSection] = useState<SectionId>("home");
   const [app, setApp] = useState<App | "desktop" | null>(null);
+  const [sheet, setSheet] = useState(false);
   const [ready, setReady] = useState(false);
+  const [sound, setSound] = useState(true);
+  useEffect(() => {
+    try {
+      setSound(localStorage.getItem("sound") !== "off");
+    } catch {
+      // nothing kept
+    }
+  }, []);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const clockRef = useRef<HTMLSpanElement>(null);
@@ -64,9 +79,16 @@ export default function Portfolio({
   /* ---------------------------------------------------- opening a project */
 
   const openedHere = useRef(false);
+  const sheetHere = useRef(false);
 
   useEffect(() => {
+    if (location.hash === SHEET) history.replaceState(null, "", location.pathname + location.search);
     const sync = () => {
+      // the phone's own way back, out of the MacBook's website
+      if (sheetHere.current && location.hash !== SHEET) {
+        sheetHere.current = false;
+        setApp(null);
+      }
       const id = location.hash.startsWith(HASH) ? location.hash.slice(HASH.length) : null;
       setOpenId(id && projects.some((p) => p.id === id) ? id : null);
     };
@@ -86,7 +108,8 @@ export default function Portfolio({
     } else {
       history.replaceState(null, "", `${HASH}${id}`);
     }
-    setHovered(null);
+    setPointed(null);
+    setFocused(null);
     setOpenId(id);
   }, []);
 
@@ -118,7 +141,11 @@ export default function Portfolio({
     root.classList.toggle("panel-open", !!target);
     if (target) {
       setShown(target);
-      if (!panel.open) panel.showModal();
+      if (!panel.open) {
+        panel.showModal();
+        // React's autoFocus only works on form controls: the reader starts on the title, not on the whole sheet
+        panel.querySelector<HTMLElement>("#panel-title")?.focus({ preventScroll: true });
+      }
       panel.classList.remove("leaving");
       panel.scrollTop = 0;
       return;
@@ -141,6 +168,8 @@ export default function Portfolio({
     if (runRef.current) runRef.current.go(id);
     else document.getElementById(id)?.scrollIntoView(); // the plain page, without the city
     history.replaceState(null, "", id === "home" ? location.pathname + location.search : `#${id}`);
+    // the keyboard comes along: the next Tab goes on from there (once the laptop has let go of the rest of the page)
+    setTimeout(() => document.getElementById(id)?.focus({ preventScroll: true }), 0);
   }, []);
 
   const openApp = useCallback(
@@ -151,7 +180,48 @@ export default function Portfolio({
         go(next);
         return;
       }
+      if (next && live.current.laptop === null) {
+        // from the middle of the room, back to the chair first
+        if (window.scrollY > window.innerHeight * 0.3) runRef.current?.go("home");
+        // too small to read on a phone: the website gets the whole screen, and the way back closes it
+        if (next === "desktop" && root.classList.contains("portrait")) {
+          sheetHere.current = true;
+          history.pushState(null, "", SHEET);
+          setSheet(true);
+        }
+      }
       setApp(next);
+    },
+    [go]
+  );
+
+  useEffect(() => {
+    if (app) return;
+    setSheet(false);
+    if (!sheetHere.current) return;
+    sheetHere.current = false;
+    history.back();
+  }, [app]);
+
+  /** From the contact page back to the MacBook's home screen, or one of its folders */
+  const toLaptop = useCallback(
+    (next: App | "desktop" = "desktop") => {
+      const root = document.documentElement;
+      // a phone has no MacBook up close: to the section itself, or back to the desk
+      if (!runRef.current || root.classList.contains("portrait")) return go(next === "desktop" ? "home" : next);
+      runRef.current.toLaptop();
+      history.replaceState(null, "", location.pathname + location.search);
+      setApp(next);
+      // the keyboard comes along, once the MacBook's screen is laid in place
+      let tries = 0;
+      const follow = () => {
+        // the open window's close button if a folder was picked, else the first folder (a list would match the folders first)
+        const target =
+          document.querySelector<HTMLElement>(".screen .window-bar button") ?? document.querySelector<HTMLElement>(".screen .files button");
+        target?.focus({ preventScroll: true });
+        if (document.activeElement !== target && ++tries < 20) setTimeout(follow, 100);
+      };
+      setTimeout(follow, 60);
     },
     [go]
   );
@@ -167,6 +237,13 @@ export default function Portfolio({
     return () => window.removeEventListener("keydown", key);
   }, [app]);
 
+  // up close, the keyboard stays on the MacBook and the bar: nothing in the city behind can take it and fly the camera away
+  useEffect(() => {
+    const behind = document.querySelectorAll<HTMLElement>("main > section:not(#home), #home > .note, .home-button, .site-footer");
+    behind.forEach((el) => el.toggleAttribute("inert", app !== null));
+    return () => behind.forEach((el) => el.removeAttribute("inert"));
+  }, [app]);
+
   /* ------------------------------------------------------------ the scene */
 
   useEffect(() => {
@@ -179,6 +256,7 @@ export default function Portfolio({
       root.classList.remove("live", "ready");
       root.classList.add("flat");
       setApp(null);
+      setReady(false);
     };
     if (!("WebGL2RenderingContext" in window) || !("DecompressionStream" in window)) {
       root.classList.add("flat");
@@ -224,22 +302,30 @@ export default function Portfolio({
     };
   }, [projects, signFont, openApp]);
 
+  // the clock in the bar keeps time on its own until the scene takes it over (or if it never does)
+  useEffect(() => {
+    const show = () => {
+      if (runRef.current) return;
+      const d = new Date();
+      const h = d.getHours();
+      if (clockRef.current) clockRef.current.textContent = `${((h + 11) % 12) + 1}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+    };
+    show();
+    const timer = setInterval(show, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const caption = projects.find((p) => p.id === hovered) ?? null;
 
-  // fetch the covers once the city is up, so no panel opens on an empty frame
-  useEffect(() => {
-    if (!ready) return;
-    const covers = projects.flatMap((p) => {
-      if (!p.thumbnail) return [];
-      const { props } = getImageProps({ src: p.thumbnail, alt: "", fill: true, sizes: COVER_SIZES });
-      const image = new window.Image();
-      image.sizes = props.sizes ?? "";
-      image.srcset = props.srcSet ?? "";
-      image.src = props.src;
-      return [image];
-    });
-    return () => covers.forEach((image) => (image.src = ""));
-  }, [ready, projects]);
+  // where the open project is among those Previous and Next go through (the same list step() uses), and its neighbours
+  const position = useMemo(() => {
+    if (!shown) return null;
+    const list = projects.filter((p) => matches(p, filter));
+    const pool = list.some((p) => p.id === shown.id) ? list : projects;
+    const index = pool.findIndex((p) => p.id === shown.id);
+    const at = (by: number) => pool[(index + by + pool.length) % pool.length];
+    return { index, total: pool.length, previous: at(-1), next: at(1) };
+  }, [shown, projects, filter]);
 
   return (
     <>
@@ -258,9 +344,32 @@ export default function Portfolio({
         >
           Borna B. Afraz
         </a>
+        {/* no made-up time: the real one is written in as soon as the page runs */}
         <span className="bar-clock" ref={clockRef} aria-hidden="true">
-          8:10 am
+          {"\u00a0"}
         </span>
+        {/* there from the start, so the links beside it never move; it works once the city (and its sound) is ready */}
+        <button
+          type="button"
+          className="bar-sound"
+          disabled={!ready}
+          aria-pressed={sound}
+          aria-label="Sound"
+          title={sound ? "Sound on" : "Sound off"}
+          onClick={() => {
+            runRef.current?.sound(!sound);
+            setSound(!sound);
+          }}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" />
+            {sound ? (
+              <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            ) : (
+              <path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            )}
+          </svg>
+        </button>
         <nav aria-label="Sections">
           {NAV.map(([id, label]) => (
             <a
@@ -282,34 +391,50 @@ export default function Portfolio({
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h5v-6h3v6h5V9.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
         </svg>
-        Home
+        {/* a phone shows just the house */}
+        <span className="home-label">Home</span>
       </button>
 
       <main>
-        <section id="home" className="scene scene-home" aria-labelledby="name">
+        <section id="home" className="scene scene-home" aria-labelledby="name" tabIndex={-1}>
           <Laptop
             ref={screenRef}
             projects={projects}
             latest={latest}
             filter={filter}
             onFilter={setFilter}
+            ready={ready}
             app={app}
             onApp={openApp}
             onProject={open}
           />
-          <button type="button" className="note" ref={noteRef} onClick={() => (runRef.current ? runRef.current.outside() : go("about"))}>
+          <button
+            type="button"
+            className="note"
+            ref={noteRef}
+            // until the city is there, the note only says so
+            aria-disabled={ready ? undefined : true}
+            onClick={() => {
+              if (!ready) return;
+              if (runRef.current) runRef.current.outside();
+              else go("about");
+            }}
+          >
             {ready ? (
               <>
                 <span className="by-mouse">Click</span>
                 <span className="by-hand">Tap</span> the window or scroll to go outside
               </>
             ) : (
-              "The city is loading"
+              <>
+                The city is loading
+                <span className="dots" aria-hidden="true" />
+              </>
             )}
           </button>
         </section>
 
-        <section id="about" className="scene" aria-labelledby="about-title">
+        <section id="about" className="scene" aria-labelledby="about-title" tabIndex={-1}>
           <div className="board board-about" ref={(el) => { boardRefs.current.about = el; }}>
             <div className="about-photo">
               <Image src={portrait} alt="Borna working at a laptop" fill unoptimized priority />
@@ -321,7 +446,7 @@ export default function Portfolio({
           </div>
         </section>
 
-        <section id="skills" className="scene" aria-labelledby="skills-title">
+        <section id="skills" className="scene" aria-labelledby="skills-title" tabIndex={-1}>
           <div className="board board-skills" ref={(el) => { boardRefs.current.skills = el; }}>
             <h2 id="skills-title" className="sr-only">
               What I do
@@ -330,13 +455,34 @@ export default function Portfolio({
           </div>
         </section>
 
-        <section id="latest" className="scene" aria-labelledby="latest-title">
+        <section id="latest" className="scene" aria-labelledby="latest-title" tabIndex={-1}>
           <div
             className="board board-latest"
             ref={(el) => { boardRefs.current.latest = el; }}
             style={{ "--sign": latest.color } as CSSProperties}
           >
-            <LatestText project={latest} titleId="latest-title" />
+            <div className="latest-main">
+              <LatestText project={latest} titleId="latest-title" />
+            </div>
+            {/* the same facts the project's own page gives, beside the words on a wide board */}
+            <dl className="latest-facts">
+              <div>
+                <dt>Type</dt>
+                <dd>{latest.categories.join(", ")}</dd>
+              </div>
+              {latest.language && (
+                <div>
+                  <dt>Built with</dt>
+                  <dd>{latest.language}</dd>
+                </div>
+              )}
+              {latest.dateLabel && (
+                <div>
+                  <dt>When</dt>
+                  <dd>{latest.dateLabel}</dd>
+                </div>
+              )}
+            </dl>
           </div>
         </section>
 
@@ -344,6 +490,7 @@ export default function Portfolio({
           id="projects"
           className="scene scene-projects"
           aria-labelledby="projects-title"
+          tabIndex={-1}
           style={{ "--signs": projects.length } as CSSProperties}
         >
           <nav className="signs" aria-label="Project signs on King Street">
@@ -360,14 +507,14 @@ export default function Portfolio({
                   event.preventDefault();
                   open(p.id);
                 }}
-                onPointerEnter={(event) => event.pointerType !== "touch" && setHovered(p.id)}
-                onPointerLeave={() => setHovered(null)}
+                onPointerEnter={(event) => event.pointerType !== "touch" && setPointed(p.id)}
+                onPointerLeave={() => setPointed(null)}
                 onFocus={(event) => {
                   if (!event.currentTarget.matches(":focus-visible")) return;
-                  setHovered(p.id);
+                  setFocused(p.id);
                   runRef.current?.showSign(p.id);
                 }}
-                onBlur={() => setHovered(null)}
+                onBlur={() => setFocused(null)}
               >
                 <span className="sr-only">{p.title}</span>
               </a>
@@ -385,21 +532,37 @@ export default function Portfolio({
                 if (next !== "All" && lit) runRef.current?.showSign(lit.id, true);
               }}
             />
+            {/* the street is long: the list of every project is one step away */}
+            <a
+              className="hoarding-more"
+              href="#index"
+              onClick={(event) => {
+                event.preventDefault();
+                go("index");
+              }}
+            >
+              The full list
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </a>
           </div>
         </section>
 
-        <section id="index" className="index" aria-labelledby="index-title">
+        <section id="index" className="index" aria-labelledby="index-title" tabIndex={-1}>
           {WORKING_ON_PROJECTS.length > 0 && (
             <>
               <h2>Working on now</h2>
               <ul className="index-list">
                 {WORKING_ON_PROJECTS.map((p) => (
                   <li key={p.id}>
-                    <i style={{ background: CATEGORY_COLOR[p.categories[0]] }} />
+                    <i style={{ color: CATEGORY_COLOR[p.categories[0]] }} />
                     <a className="index-title" href={p.links[0]?.href}>
                       {p.title}
                     </a>
-                    <span className="index-type">{p.categories.join(", ")}</span>
+                    <span className="index-meta">
+                      <span className="index-type">{p.categories.join(", ")}</span>
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -412,25 +575,58 @@ export default function Portfolio({
           <ProjectRows projects={projects} filter={filter} onOpen={open} />
         </section>
 
-        <section id="contact" className="contact" aria-labelledby="contact-title">
+        <section id="contact" className="contact" aria-labelledby="contact-title" tabIndex={-1}>
           <div className="contact-text" ref={contactRef}>
-            <ContactText titleId="contact-title" />
+            <div className="screen-bar">
+              <b aria-hidden="true">Borna B. Afraz</b>
+              <button type="button" onClick={() => toLaptop()}>
+                Home screen
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="wallpaper" src="/scene/laptop-site.webp" alt="" decoding="async" loading="lazy" />
+            <div className="window window-contact" role="region" aria-labelledby="contact-title">
+              <div className="window-bar">
+                <button type="button" onClick={() => toLaptop()} aria-label="Close, back to the home screen" />
+                <i />
+                <i />
+                <span>Contact</span>
+              </div>
+              <div className="window-body">
+                <ContactText titleId="contact-title" />
+                <button type="button" className="home-screen" onClick={() => toLaptop()}>
+                  Back to the home screen
+                </button>
+              </div>
+            </div>
+            <ul className="files" aria-label="Folders">
+              {APPS.map(([id, label, color]) => (
+                <li key={id}>
+                  <button type="button" onClick={() => toLaptop(id)} style={{ "--c": color } as CSSProperties}>
+                    <Folder />
+                    {label}
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
-          <footer>
-            <span>© {year} Borna B. Afraz</span>
-            <span>
-              City model:{" "}
-              <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener noreferrer">
-                Contains information licensed under the Open Government Licence – Toronto
-              </a>
-              . Weather:{" "}
-              <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">
-                Open-Meteo.com
-              </a>
-            </span>
-          </footer>
         </section>
       </main>
+
+      {/* the page's own footer, outside main so it is the page's contentinfo; it lies along the bottom of the contact page */}
+      <footer className="site-footer">
+        <span>© {year} Borna B. Afraz</span>
+        <span>
+          City model:{" "}
+          <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener noreferrer">
+            Contains information licensed under the Open Government Licence – Toronto
+          </a>
+          . Weather:{" "}
+          <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">
+            Open-Meteo.com
+          </a>
+        </span>
+      </footer>
 
       <p className="tip" ref={tipRef} aria-hidden="true" data-on="0" />
       <p
@@ -446,7 +642,8 @@ export default function Portfolio({
         )}
       </p>
 
-      <ProjectPanel ref={panelRef} project={shown} onClose={close} onStep={step} />
+      {sheet && <SiteSheet onClose={() => setApp(null)} />}
+      <ProjectPanel ref={panelRef} project={shown} position={position} onClose={close} onStep={step} />
     </>
   );
 }

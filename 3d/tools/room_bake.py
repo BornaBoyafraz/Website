@@ -6,8 +6,10 @@ Light is baked four times and added up live in the page, each in the colour of
 the moment: sky, sun (only its bounce; the page draws the sunbeam), lamp and
 screen. See room.light.
 
-Writes public/scene/desk/: desk.json, desk.bin, light-<state>-<atlas>.webp,
-probe-<state>.webp and the material textures.
+Writes public/scene/desk/: desk.json, desk.bin, room.bin (the rest of the room,
+which the page loads after the desk), house.bin (the kitchen behind the back
+door, and the door's leaf), light-<atlas>-<state>.webp, probe-<state>.webp and
+the material textures. BAKE_WEB=<folder> writes them somewhere else, for a trial.
 """
 import json, math, os, sys, time
 
@@ -26,10 +28,14 @@ import room
 
 SAMPLES = int(ARGS[0]) if ARGS else 192
 SIZE = int(ARGS[1]) if len(ARGS) > 1 else 2048
-WEB = os.path.normpath(room.HERE + "/../public/scene/desk")
-WORK = room.HERE + "/downloads.nosync/room/bake"
+WEB = os.environ.get("BAKE_WEB") or os.path.normpath(room.HERE + "/../public/scene/desk")
+WORK = (WEB + "-work") if os.environ.get("BAKE_WEB") else room.HERE + "/downloads.nosync/room/bake"
 os.makedirs(WEB, exist_ok=True); os.makedirs(WORK, exist_ok=True)
 STATES = ("sky", "sun", "lamp", "screen")
+# cloth only needs its weave to read from a few metres away
+FABRIC = {"sheet", "duvet", "oatmeal", "mustard", "sage", "forest", "charcoal", "knit", "basket"}
+# fine enough at half the size
+SMALL = {"quartz"}
 
 
 def log(*a): print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
@@ -95,6 +101,17 @@ def denoise(px):
     return np.expm1(c) / 8
 
 
+def median(px):
+    """Each texel the median of its neighbours in its own island: takes out the single bright ones a few bounces leave."""
+    mask = px[..., 3] > 0.5; out = px[..., :3].copy()
+    for c in range(3):
+        ch = np.where(mask, px[..., c], np.nan)
+        stack = np.stack([np.roll(ch, (dy, dx), (0, 1)) for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+        with np.errstate(all="ignore"): m = np.nanmedian(stack, axis=0)
+        out[..., c] = np.where(mask & np.isfinite(m), m, px[..., c])
+    return np.dstack([out, px[..., 3]])
+
+
 def bake_atlas(objs, name, state, size):
     img = bpy.data.images.new(f"{name}-{state}", size, size, alpha=True, float_buffer=True, is_data=True); img.generated_color = (0, 0, 0, 0)
     for o in objs:
@@ -120,6 +137,20 @@ def bake_vertices(o, state):
     return v.reshape(-1, 4)[:, :3]
 
 
+def bake_glassy(o, state, glass):
+    """Light per vertex on a glass thing: what is in it is lit through clear glass, the glass as if it were frosted."""
+    attrs = o.data.color_attributes
+    v = bake_vertices(o, state); attrs.remove(attrs[f"L_{state}"])
+    b = bpy.data.materials[glass].node_tree.nodes["Principled BSDF"]; clear = b.inputs["Transmission Weight"].default_value
+    b.inputs["Transmission Weight"].default_value = 0.0
+    w = bake_vertices(o, state); attrs.remove(attrs[f"L_{state}"])
+    b.inputs["Transmission Weight"].default_value = clear
+    gi = [i for i, m in enumerate(o.data.materials) if m.name == glass][0]
+    idx = np.unique([i for p in o.data.polygons if p.material_index == gi for i in p.vertices])
+    v[idx] = w[idx]
+    return v
+
+
 def probe(state):
     """What the desk things see around them, for their reflections."""
     s = bpy.context.scene; c = bpy.data.cameras.new("probe"); o = bpy.data.objects.new("probe", c); s.collection.objects.link(o); old = s.camera
@@ -132,10 +163,10 @@ def probe(state):
 
 
 # ------------------------------------------------------------------ writing
-def encode(px, path, quality=88):
+def encode(px, path, quality=88, pct=99.95):
     """Linear light to 8 bit: (value / peak) ^ (1 / 2.2). Returns the peak."""
     lum = px[..., :3].max(-1); lit = lum[lum > 1e-5]
-    peak = float(np.percentile(lit, 99.95)) if lit.size else 1.0
+    peak = float(np.percentile(lit, pct)) if lit.size else 1.0
     v = np.clip(np.maximum(px[..., :3], 0) / peak, 0, 1) ** (1 / 2.2)
     Image.fromarray((np.flipud(v) * 255 + 0.5).astype(np.uint8)).save(path, quality=quality, method=6)
     return round(peak, 5)
@@ -145,6 +176,8 @@ def describe(m):
     b = m.node_tree.nodes.get("Principled BSDF"); g = lambda k: b.inputs[k].default_value
     tex = lambda k: next((l.from_node for l in m.node_tree.links if l.to_socket == b.inputs[k]), None)
     out = dict(color=[round(c, 4) for c in g("Base Color")[:3]], rough=round(g("Roughness"), 3), metal=round(g("Metallic"), 3), coat=round(g("Coat Weight"), 2))
+    if m.get("glow"): out["glow"] = [round(c * m["glow"], 3) for c in g("Emission Color")[:3]]  # shines when its lights are on
+    if g("Transmission Weight") > 0.5: out["glass"] = round(g("IOR"), 3)
     def find(node):
         if node is None: return None
         if node.type == "TEX_IMAGE": return node
@@ -208,51 +241,104 @@ def main():
     fixed = parts["fixed"]; names = lambda *p: [o for o in fixed if o.name.split(".")[0] in p]
     laptop = names("laptop")[0]
     keys = split(laptop, {"keys", "holes"}); keys.name = "keys"
-    hidden = names("leg", "floor", "ceiling", "side", "back")
     for o in names("desk", "coaster", "cover", "notebook", "phone", "case", "plug", "cable", "watch") + [laptop] + [o for o in fixed if o.name.startswith("book")]:
         cut(o, lambda f, c: not (f.normal.z < -0.9 and c.z < room.DESK + 0.10))
-    for o in names("wall", "sill"): cut(o, lambda f, c: f.normal.y < 0.9 and c.z > 0.5 and c.z < 2.9 and abs(c.x) < 2.39)
-    shell = names("desk", "wall", "sill", "frame", "mullion", "rail"); things = [o for o in fixed if o not in shell and o not in hidden] + [parts["sash"]]
+    # the wall is seen from inside only (the tower draws its outside), now right down to the floor
+    for o in names("wall", "sill"): cut(o, lambda f, c: f.normal.y < 0.9 and c.z > 0.01 and c.z < 2.9 and abs(c.x) < 2.39)
+    # the room: only its inside faces, and nothing that lies on the floor needs a bottom
+    for o in names("floor"): cut(o, lambda f, c: f.normal.z > 0.9)
+    for o in names("ceiling"): cut(o, lambda f, c: f.normal.z < -0.9)
+    for o in names("side"): cut(o, lambda f, c: f.normal.x * c.x < -0.9 * abs(c.x))
+    for o in names("back"): cut(o, lambda f, c: f.normal.y > 0.9)
+    for o in names("leg") + parts["room"]: cut(o, lambda f, c: not (f.normal.z < -0.9 and c.z < 0.012))
+    roomy = names("leg", "floor", "ceiling", "side", "back") + parts["room"]
+    shell = names("desk", "wall", "sill", "frame", "mullion", "rail"); things = [o for o in fixed if o not in shell and o not in roomy] + [parts["sash"], parts["lever"]]
     dense = [keys, *parts["curtains"], *parts["props"]]
-    log("triangles", {g: sum(len(p.vertices) - 2 for o in v for p in o.data.polygons) for g, v in (("shell", shell), ("things", things), ("dense", dense))})
+    plants = parts["plants"]
+    # the kitchen behind the back door, and the door's leaf: an atlas and a file of their own
+    import house as kitchen
+    # faces flat against the kitchen's walls or ceiling are never seen (and would see past them, out into the sky)
+    against = lambda f, c: ((f.normal.y < -0.9 and abs(c.y - kitchen.Y0) < 0.003) or (f.normal.y > 0.9 and abs(c.y - kitchen.Y1) < 0.003) or (f.normal.x < -0.9 and abs(c.x - kitchen.X0) < 0.003)
+                            or (f.normal.x > 0.9 and abs(c.x - kitchen.X1) < 0.003) or (f.normal.z > 0.9 and abs(c.z - kitchen.H) < 0.003) or (f.normal.z > 0.9 and abs(c.z - (kitchen.TOP - 0.04)) < 0.003))
+    for o in parts["house"]:
+        if o.get("interior"): cut(o, lambda f, c: kitchen.inside(c + f.normal * 0.02))
+        else: cut(o, lambda f, c: not (f.normal.z < -0.9 and (c.z < 0.012 or any(abs(c.z - h) < 0.004 for h in kitchen.REST))) and not against(f, c))
+    leaf, carafe = parts["leaf"], parts["carafe"]
+    homey = parts["house"] + [leaf]; kplants = parts["houseplants"]
+    log("triangles", {g: sum(len(p.vertices) - 2 for o in v for p in o.data.polygons) for g, v in (("shell", shell), ("things", things), ("room", roomy), ("dense", dense + plants), ("house", homey), ("house vertex-lit", kplants + [carafe]))})
     light_uv(shell, lambda n: 2.2 if n.startswith(("desk", "sill")) else 0.55 if n.startswith("wall") else 0.8)
     light_uv(things, lambda n: 0.6 if n.startswith("sash") else 1.6 if n.startswith(("laptop", "lid")) else 1.2)
+    light_uv(roomy, lambda n: 0.4 if n.startswith(("floor", "ceiling", "side", "back")) else 0.7 if n.startswith(("rug", "bookcase", "duvet")) else 1.0)
+    light_uv(homey, lambda n: 0.45 if n.startswith(("kfloor", "kceiling", "kwall")) else 2.0 if n.startswith(("kmaker", "ktap")) else 0.8 if n.startswith(("doorleaf", "kfridge", "kupper")) else 1.1)
     log("unwrapped")
 
     class Out: pass
     out = Out(); out.bin = Bin(); out.meshes = []
-    info = dict(states=STATES, light={}, probe={}, corners=[[c[0], c[2], -c[1]] for c in parts["corners"]], vertexLight={}, mug=[room.MUG[0], room.DESK + 0.006 + 0.092 - 0.0108, -room.MUG[1]], watch=dict(x=room.WATCH["x"], z=-room.WATCH["y"], turn=room.WATCH["turn"], r=room.DIAL), bulb=[room.LAMP_HEAD[0], room.LAMP_HEAD[2], -room.LAMP_HEAD[1]], wall=-room.WALL, desk=room.DESK, window={k: v for k, v in room.WIN.items()}, mullion=room.MULLION, camera=dict(at=[room.CAMERA["at"][0], room.CAMERA["at"][2], -room.CAMERA["at"][1]], to=[room.CAMERA["to"][0], room.CAMERA["to"][2], -room.CAMERA["to"][1]], fov=room.CAMERA["fov"]), sun=[room.SUN_DAY[0], room.SUN_DAY[2], -room.SUN_DAY[1]])
-    vert = {o.name: {} for o in dense}
+    lever = bpy.context.scene["lever"]
+    info = dict(states=STATES, light={}, probe={}, lever=[lever[0], lever[2], -lever[1]], room="room.bin", corners=[[c[0], c[2], -c[1]] for c in parts["corners"]], vertexLight={}, mug=[room.MUG[0], room.DESK + 0.006 + 0.092 - 0.0108, -room.MUG[1]], watch=dict(x=room.WATCH["x"], z=-room.WATCH["y"], turn=room.WATCH["turn"], r=room.DIAL), bulb=[room.LAMP_HEAD[0], room.LAMP_HEAD[2], -room.LAMP_HEAD[1]], wall=-room.WALL, desk=room.DESK, window={k: v for k, v in room.WIN.items()}, mullion=room.MULLION, camera=dict(at=[room.CAMERA["at"][0], room.CAMERA["at"][2], -room.CAMERA["at"][1]], to=[room.CAMERA["to"][0], room.CAMERA["to"][2], -room.CAMERA["to"][1]], fov=room.CAMERA["fov"]), sun=[room.SUN_DAY[0], room.SUN_DAY[2], -room.SUN_DAY[1]])
+    page = lambda x, y, z: [round(x, 4), round(z, 4), round(-y, 4)]  # Blender's axes to the page's
+    hx, hy = room.DOOR["hinge"]
+    info["house"] = "house.bin"
+    # the leaf turns about a vertical axis through `hinge` into the kitchen (towards +z in the page: rotation.y from 0 down to about -95 degrees)
+    info["door"] = dict(hinge=page(hx, hy, 0.0), width=0.76, height=2.048, opening=dict(x0=room.DOOR["x0"], x1=room.DOOR["x1"], top=room.DOOR["top"]))
+    info["carafe"] = dict(base=page(*kitchen.CARAFE, kitchen.PLATE), coffee=[0.0035, 0.09], height=0.179)  # coffee: from and to, above the base
+    info["kitchen"] = dict(cup=page(*kitchen.CUP, kitchen.TOP), plate=page(*kitchen.CARAFE, kitchen.PLATE), maker=page(*kitchen.MAKER, kitchen.TOP), worktop=kitchen.TOP,
+                           bounds=dict(x0=kitchen.X0, x1=kitchen.X1, z0=-kitchen.Y1, z1=-kitchen.Y0, y1=kitchen.H), table=page(*kitchen.TABLE),
+                           lights=[page(*p) for p in kitchen.PENDANTS] + [page(*kitchen.CEILING, kitchen.H - 0.06)])
+    vert = {o.name: {} for o in dense + plants + kplants + [carafe]}
     for st in STATES:
         use_light(st)
-        for nm, objs, size in (("shell", shell, SIZE), ("things", things, SIZE)):
-            t = time.time(); px = bake_atlas(objs, nm, st, size); px = np.dstack([denoise(px), px[..., 3]]) if SAMPLES < 2000 else px
-            info["light"][f"{nm}-{st}"] = encode(px, f"{WEB}/light-{nm}-{st}.webp"); log(nm, st, f"{time.time() - t:.0f}s peak", info["light"][f"{nm}-{st}"])
-        for o in dense: vert[o.name][st] = bake_vertices(o, st)
-        info["vertexLight"][st] = float(max(1e-4, np.percentile(np.concatenate([v[st].max(-1) for v in vert.values()]), 99.8))); log("dense", st)
+        # the carafe is lifted off its plate in the page: it leaves no shadow there
+        carafe.hide_render = True
+        # with the door shut the sun and the screen never reach the kitchen: only the leaf's near face sees them
+        for nm, objs, size in (("shell", shell, SIZE), ("things", things, SIZE), ("room", roomy, SIZE), ("house", homey if st in ("sky", "lamp") else [leaf], SIZE)):
+            t = time.time(); px = bake_atlas(objs, nm, st, size)
+            if nm == "house": px = median(median(px))  # many small lights: more stray bright texels than quiet.py takes out of the others
+            px = np.dstack([denoise(px), px[..., 3]]) if SAMPLES < 2000 else px
+            # in the room the lamps' shades are far the brightest, in the kitchen its bulbs; they may clip, the rest keeps its shades of dark
+            info["light"][f"{nm}-{st}"] = encode(px, f"{WEB}/light-{nm}-{st}.webp", pct=99.0 if nm in ("room", "house") else 99.95); log(nm, st, f"{time.time() - t:.0f}s peak", info["light"][f"{nm}-{st}"])
+        carafe.hide_render = False
+        for o in dense + plants + kplants: vert[o.name][st] = bake_vertices(o, st)
+        vert[carafe.name][st] = bake_glassy(carafe, st, "carafeglass")
+        # one peak for everything lit per vertex, the kitchen's plant and carafe (under its own bulbs) as well as the desk's
+        k = np.concatenate([vert[o.name][st].max(-1) for o in kplants + [carafe]])
+        info["vertexLight"][st] = float(max(1e-4, np.percentile(np.concatenate([vert[o.name][st].max(-1) for o in dense] + [k]), 99.8)))
+        log("dense", st, "kitchen clipped", f"{(k > info['vertexLight'][st]).mean():.1%}")
         info["probe"][st] = encode(probe(st), f"{WEB}/probe-{st}.webp", 90); log("probe", st)
     for o in shell: write_mesh(out, o, "shell", None, None)
     for o in things: write_mesh(out, o, "things", None, None)
     for o in dense: write_mesh(out, o, None, vert[o.name], info["vertexLight"])
     for nm in ("coffee", "display", "dial"): write_mesh(out, parts[nm], None, {}, {})
+    # the rest of the room in a file of its own, for the page to fetch once the desk is up
+    later = Out(); later.bin = Bin(); later.meshes = []
+    for o in roomy: write_mesh(later, o, "room", None, None)
+    for o in plants: write_mesh(later, o, None, vert[o.name], info["vertexLight"])
+    for e in later.meshes: e["file"] = "room"
+    out.meshes += later.meshes
+    home = Out(); home.bin = Bin(); home.meshes = []
+    for o in homey: write_mesh(home, o, "house", None, None)
+    for o in kplants + [carafe]: write_mesh(home, o, None, vert[o.name], info["vertexLight"])
+    for e in home.meshes: e["file"] = "house"
+    out.meshes += home.meshes
 
     for f in os.listdir(WEB):
         if f.startswith("tex-") or f.split("-")[-1][:-5] not in (*STATES, f) : os.remove(f"{WEB}/{f}")
     mats = {}; files = {}
-    for o in shell + things + dense + [parts["coffee"], parts["display"], parts["dial"]]:
+    for o in shell + things + dense + roomy + plants + homey + kplants + [carafe, parts["coffee"], parts["display"], parts["dial"]]:
         for m in o.data.materials:
             if m.name in mats: continue
             d = describe(m); imgs = d.pop("_img", {})
             for k, im in imgs.items():
                 if im.name not in files:
                     f = f"tex-{len(files):02d}.webp"; px = np.empty(im.size[0] * im.size[1] * 4, np.float32); im.pixels.foreach_get(px); px = np.flipud(px.reshape(im.size[1], im.size[0], 4))
-                    alpha = px[..., 3].min() < 0.99; a = Image.fromarray((np.clip(px[..., : 4 if alpha else 3], 0, 1) * 255 + 0.5).astype(np.uint8)); side = 2048 if m.name == "walnut" and k != "arm" else 1024; a.thumbnail((side, side), Image.LANCZOS); a.save(f"{WEB}/{f}", quality=(80 if side > 1024 else 84) if k != "normal" else 88, method=6); files[im.name] = f
+                    alpha = px[..., 3].min() < 0.99; a = Image.fromarray((np.clip(px[..., : 4 if alpha else 3], 0, 1) * 255 + 0.5).astype(np.uint8)); side = 2048 if m.name == "walnut" and k != "arm" else 512 if m.name in FABRIC | SMALL else 1024; a.thumbnail((side, side), Image.LANCZOS); a.save(f"{WEB}/{f}", quality=(80 if side > 1024 else 84) if k != "normal" else 88, method=6); files[im.name] = f
                 d[k] = files[im.name]
             mats[m.name] = d
     info["materials"] = mats; info["meshes"] = out.meshes
-    pack.write(WEB + "/desk.bin", out.bin.b); json.dump(info, open(WEB + "/desk.json", "w"), separators=(",", ":"))
+    pack.write(WEB + "/desk.bin", out.bin.b); pack.write(WEB + "/room.bin", later.bin.b); pack.write(WEB + "/house.bin", home.bin.b); json.dump(info, open(WEB + "/desk.json", "w"), separators=(",", ":"))
     log("written", len(out.bin.b) // 1024, "KB,", len(out.meshes), "meshes"); print(sorted((f, os.path.getsize(WEB + "/" + f) // 1024) for f in os.listdir(WEB)))
-    import calm; calm.main()
+    if not os.environ.get("BAKE_WEB"):
+        import calm; calm.main()
 
 
 if __name__ == "__main__": main()

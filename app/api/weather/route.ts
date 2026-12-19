@@ -2,10 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ZONES } from "@/lib/zones";
 
 /**
- * The weather where the visitor is. Their place comes from the host's own
- * headers when it agrees with their clock, or else from their time zone's main
- * city. Only a place rounded to about 10 km is sent to the weather service,
- * never their address, and nothing is stored.
+ * The weather where the visitor is. Their place is what their browser said, if
+ * it said; else the host's own headers when they agree with their clock, or else
+ * their time zone's main city. Only a place rounded to about 10 km is sent to
+ * the weather service, never their address, and nothing is stored.
  */
 export const dynamic = "force-dynamic";
 
@@ -28,7 +28,12 @@ function offset(zone: string) {
 }
 
 function placeOf(request: NextRequest) {
-  const zone = request.nextUrl.searchParams.get("tz") ?? "";
+  const query = request.nextUrl.searchParams;
+  const zone = query.get("tz") ?? "";
+  const number = (v: string | null) => (v && v.trim() ? Number(v) : NaN);
+  const said = { lat: number(query.get("lat")), lon: number(query.get("lon")) };
+  if (Number.isFinite(said.lat) && Number.isFinite(said.lon) && Math.abs(said.lat) <= 90 && Math.abs(said.lon) <= 180)
+    return { lat: Math.round(said.lat * 10) / 10, lon: Math.round(said.lon * 10) / 10 };
   const lat = Number(request.headers.get("x-vercel-ip-latitude") ?? NaN);
   const lon = Number(request.headers.get("x-vercel-ip-longitude") ?? NaN);
   const hostZone = request.headers.get("x-vercel-ip-timezone");

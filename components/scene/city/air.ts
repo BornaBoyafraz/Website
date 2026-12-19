@@ -40,6 +40,10 @@ export function airUniforms() {
     // the four neon signs nearest to the camera
     uNeonAt: u(Array.from({ length: 4 }, () => new THREE.Vector3(0, -500, 0))),
     uNeon: u(Array.from({ length: 4 }, () => new THREE.Vector3())),
+    // the doorway being visited: where (world x, z), and the way in. Far away: none is
+    uWayIn: u(new THREE.Vector4(1e6, 1e6, 0, 1)),
+    // every project's door (world x, z): the shop it stands before gives up its sign
+    uDoors: u(Array.from({ length: 32 }, () => new THREE.Vector2(1e6, 1e6))),
   };
 }
 

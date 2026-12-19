@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { coffeeMaterial, dialMaterial, steamMaterial } from "./coffee";
+import { coffeeMaterial, dialMaterial, steamMaterial, steamTrail } from "./coffee";
 import { AIR, MIRROR, type AirUniforms } from "./city/air";
 import type { Light } from "./sky/light";
 import { roomMatrix } from "./tour";
@@ -20,7 +20,9 @@ type Span = [offset: number, count: number];
 type MeshInfo = {
   object: string;
   material: string;
-  atlas: "shell" | "things" | null;
+  atlas: "shell" | "things" | "room" | "house" | null;
+  /** Meshes of the rest of the room are in room.bin, fetched once the desk is up */
+  file?: "room" | "house";
   position: Span;
   normal: Span;
   uv: Span;
@@ -37,6 +39,10 @@ type MaterialInfo = {
   rough: number;
   metal: number;
   coat: number;
+  /** Clear glass, its index of refraction */
+  glass?: number;
+  /** A light's own surface (a bulb, a strip), and how bright */
+  glow?: [number, number, number];
   map?: string;
   arm?: string;
   normal?: string;
@@ -55,23 +61,51 @@ export type DeskInfo = {
   desk: number;
   window: { x0: number; x1: number; z0: number; z1: number };
   mullion: number;
+  /** Where the window's lever turns */
+  lever: [number, number, number];
+  room: string;
   camera: { at: [number, number, number]; to: [number, number, number]; fov: number };
   sun: [number, number, number];
   materials: Record<string, MaterialInfo>;
   meshes: MeshInfo[];
 };
 
+/** Things a hand can hold */
+export type Holdable = "lever" | "chair" | "cup" | "knob" | "carafe";
+
 export type Desk = {
   scene: THREE.Scene;
   info: DeskInfo;
   /** Corners of the MacBook display: top left, top right, bottom right, bottom left */
   corners: THREE.Vector3[];
+  /** Where a hand holds the window's lever, the top of the chair's back, or the mug's handle: the middle of
+   * the bar, and the way the thumb lies along it. In the room, as things stand now. */
+  grip(what: Holdable, point: THREE.Vector3, along: THREE.Vector3): void;
+  /** The desk chair: 0 at the desk with you in it, 1 pulled out, 2 pushed in */
+  setChair(state: number): void;
+  /** The mug: where it stands (0 the desk, 1 the kitchen worktop), how far it is carried (0..1, held in
+   * front of you), how far lifted to the lips of this eye (0..1) and tipped there by `tip` degrees */
+  setCup(place: number, carry: number, lift: number, tip: number, eye: THREE.Camera): void;
+  /** How full the mug is, 0 to 1 */
+  setCoffee(level: number): void;
+  /** The kitchen door, 0 shut to 1 open; the carafe: its hand's work (0..4) and how far it is tipped to pour */
+  setKitchen(door: number, carafe: number, pour: number): void;
+  /** The sunbeam that falls in through the window and the light in the kitchen, for other materials to be lit by: uniforms, and `beamAt` */
+  readonly sun: { uniforms: Record<string, THREE.IUniform>; glsl: string };
+  /** Whether the kitchen has come (it is fetched after the room) */
+  readonly kitchen: boolean;
   /** Things the pointer can pick */
   targets: { laptop: THREE.Object3D[]; lamp: THREE.Object3D[]; mug: THREE.Object3D[] };
   /** The light outside, how far the lamp is on, and the colour of the MacBook's display */
   setLight(l: Light, lamp: number, screen: THREE.Color): void;
-  /** 0 closed, 1 wide open */
-  setWindow(open: number): void;
+  /** 0 closed, 1 wide open; `lever` 0 down (locked) to 1 turned up */
+  setWindow(open: number, lever: number): void;
+  /** The rest of the room, once it is in the scene (null if it could not come) */
+  furnished: Promise<THREE.Object3D | null>;
+  /** The kitchen, once it is there (null if it never will be) */
+  kitchenReady: Promise<THREE.Object3D | null>;
+  /** The reflections, made ready before anything is drawn (they are part of every surface's shader) */
+  reflections(): boolean;
   /** `puff` 0 to 1 adds a burst of steam; `hours` is the visitor's clock, for the watch */
   update(seconds: number, puff: number, hours: number): void;
   dispose(): void;
@@ -98,6 +132,33 @@ const BEAM = /* glsl */ `
 
 /** Where the reflections were recorded from, in the room. */
 const PROBE = new THREE.Vector3(0.05, 1.02, -0.12);
+
+/* Where the hands hold things, each in the thing's own frame; the thumb lies along the axis. */
+/** The lever, between where it turns and its end */
+const LEVER_GRIP = new THREE.Vector3(0, -0.052, 0.013);
+const LEVER_AXIS = new THREE.Vector3(0, 1, 0);
+/** The middle of the rounded top of the chair's back, right of its centre, from the chair's foot (as it was baked) */
+const CHAIR_GRIP = new THREE.Vector3(0.134 - 0.05, 1.157, 0.83 - 0.56);
+const CHAIR_AXIS = new THREE.Vector3(0.993, 0, 0.122);
+/** The mug's handle, its outer upright, from the foot of the mug */
+const CUP_GRIP = new THREE.Vector3(0.0547, 0.05, 0.0291);
+const CUP_AXIS = new THREE.Vector3(0, 1, 0);
+const CUP_HANDLE = new THREE.Vector3(0.883, 0, 0.469).normalize();
+/** The kitchen door's lever, on the bedroom side, from the hinge (closed): thumb towards its free end, so
+ * the left hand comes down on top of it */
+const KNOB_GRIP = new THREE.Vector3(0.62, 1.02, -0.073);
+const KNOB_AXIS = new THREE.Vector3(-1, 0, 0);
+/** The carafe: its handle (an upright bar on its +x side) and its spout (the far rim), from the middle of its foot */
+const CARAFE_GRIP = new THREE.Vector3(0.093, 0.085, 0);
+const CARAFE_AXIS = new THREE.Vector3(0, 1, 0);
+const CARAFE_SPOUT = new THREE.Vector3(-0.066, 0.15, 0);
+/** The mug's inside: radius by height from its foot, for the coffee's surface */
+const INSIDE = (h: number) => (h >= 0.03 ? 0.0365 : h >= 0.016 ? 0.0345 + (h - 0.016) / 0.014 * 0.002 : 0.026 + Math.max(0, h - 0.008) / 0.008 * 0.0085);
+const UP = new THREE.Vector3(0, 1, 0);
+const tv = Array.from({ length: 11 }, () => new THREE.Vector3());
+const tm = [new THREE.Matrix4(), new THREE.Matrix4()];
+const tq = new THREE.Quaternion();
+const tq2 = new THREE.Quaternion();
 
 export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms, small: boolean): Promise<Desk> {
   const [info, bin] = await Promise.all([
@@ -134,15 +195,27 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   };
 
   const lights = { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) };
+  /** The kitchen's lights, as a share of the lamp light they were baked with: on after dark whatever the desk lamp is */
+  const kitchenFill = { value: 0 };
+  const kitchenLit = (info as DeskInfo & { kitchen?: { light?: { sky: number[]; lamp: number[] } } }).kitchen?.light ?? null;
+  const noFill = { value: 0 };
+  /** How far the mug is from its place on the desk, where its light was baked: away, it takes the room's light */
+  const cupAway = { value: 0 };
+  /** and how far off its coaster, which was baked with the mug's shadow on it */
+  const cupGone = { value: 0 };
+  /** and whether that is the kitchen, with the light there is on the worktop where it stands (from quiet.py) */
+  const inKitchen = { value: 0 };
+  /** From the room into the mug's own frame, its foot at the origin */
+  const cupFrame = { value: new THREE.Matrix4() };
+  const kitchenLight = { value: new THREE.Vector3() };
   const peaks = (of: (s: State) => number) => new THREE.Vector4(...(STATES.map(of) as [number, number, number, number]));
+  const atlas = async (a: "shell" | "things" | "room" | "house") => ({
+    name: a,
+    maps: await Promise.all(STATES.map((s) => plain(`light-${a}-${s}.webp`))),
+    peak: peaks((s) => info.light[`${a}-${s}`]),
+  });
   const [atlases, probes] = await Promise.all([
-    Promise.all(
-      (["shell", "things"] as const).map(async (a) => ({
-        name: a,
-        maps: await Promise.all(STATES.map((s) => plain(`light-${a}-${s}.webp`))),
-        peak: peaks((s) => info.light[`${a}-${s}`]),
-      }))
-    ),
+    Promise.all((["shell", "things"] as const).map(atlas)),
     Promise.all(STATES.map((s) => plain(`probe-${s}.webp`))),
   ]);
 
@@ -202,7 +275,13 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   const beamMap = new THREE.WebGLRenderTarget(size, size, { depthTexture: beamDepth });
   trash.push(beamMap, beamDepth);
   const beam = { uBeam: { value: new THREE.Color(0, 0, 0) }, uBeamDir: { value: new THREE.Vector3(0, 1, 0) }, uBeamMap: { value: beamDepth }, uBeamAt: { value: new THREE.Matrix4() } };
-  const beamCamera = new THREE.OrthographicCamera(-1.45, 1.45, 1.45, -1.45, 0, 8);
+  const beamCamera = new THREE.OrthographicCamera(-1.45, 1.45, 1.45, -1.45, 0, 12);
+  /** The opening in the wall, inside and out: all the sun there is comes through it */
+  const holeCorners = [info.wall, info.wall - 0.24].flatMap((z) =>
+    [[info.window.x0, info.window.z0], [info.window.x1, info.window.z0], [info.window.x1, info.window.z1], [info.window.x0, info.window.z1]].map(([x, y]) => new THREE.Vector3(x, y, z))
+  );
+  const holeMiddle = new THREE.Vector3((info.window.x0 + info.window.x1) / 2, (info.window.z0 + info.window.z1) / 2, info.wall - 0.12);
+  const seen = new THREE.Vector3();
   const shadowScene = new THREE.Scene();
   const black = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   trash.push(black);
@@ -218,13 +297,20 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   let opened = 0;
   const shine = () => {
     const dir = beam.uBeamDir.value;
-    const key = [dir.x, dir.y, dir.z, opened].map((v) => v.toFixed(3)).join();
+    const key = [dir.x, dir.y, dir.z, opened, leverTurn.rotation.z, chairAt, cupAt].map((v) => v.toFixed(3)).join();
     // without a sun there is nothing to draw, but the map must exist before anything reads it
     if (key === beamKey || (beamKey && beam.uBeam.value.r + beam.uBeam.value.g < 0.004)) return;
     beamKey = key;
-    beamCamera.position.set(0.08, info.desk + 0.1, -0.5).addScaledVector(dir, 4);
-    beamCamera.lookAt(0.08, info.desk + 0.1, -0.5);
+    // look down the sunlight at the window, just wide enough for the light it lets in, wherever in the room that lands
+    beamCamera.position.copy(holeMiddle).addScaledVector(dir, 3);
+    beamCamera.lookAt(holeMiddle);
     beamCamera.updateMatrixWorld();
+    let l = Infinity, r = -Infinity, b = Infinity, t = -Infinity;
+    for (const c of holeCorners) {
+      seen.copy(c).applyMatrix4(beamCamera.matrixWorldInverse);
+      l = Math.min(l, seen.x); r = Math.max(r, seen.x); b = Math.min(b, seen.y); t = Math.max(t, seen.y);
+    }
+    Object.assign(beamCamera, { left: l - 0.06, right: r + 0.06, bottom: b - 0.06, top: t + 0.06 });
     beamCamera.updateProjectionMatrix();
     beam.uBeamAt.value.multiplyMatrices(beamCamera.projectionMatrix, beamCamera.matrixWorldInverse);
     const old = renderer.getRenderTarget();
@@ -252,20 +338,42 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   const white = plainPicture(255, 255, 255, true);
   const flat = plainPicture(128, 128, 255, false);
   const materials = new Map<string, THREE.Material>();
+  /** The rest of the room's light, once it has come */
+  const late: Awaited<ReturnType<typeof atlas>>[] = [];
   const materialFor = async (m: MeshInfo) => {
     const key = `${m.material}:${m.atlas}`;
     const known = materials.get(key);
     if (known) return known;
     const d = info.materials[m.material];
+    const leafy = /^(potted|pachira|shelfplant)/.test(m.material);
+    const shade = m.material === "shade" || m.material === "lantern";
+    const thin = m.material === "linen" || leafy || shade;
+    // clear glass (the carafe): mostly what is behind it, and the reflections on it
+    const clear = !!d.glass;
+    // a flat painted door, seen from a hand's length: its light is read over a few texels round about, as
+    // there is no detail that small in it, only the steps of the picture it is stored in
+    const soft = m.material === "doorpaint" && !!m.atlas;
+    // the kitchen has no window: its own lights are always on, whether or not the desk lamp is
+    const kitchen = m.file === "house" && m.object !== "doorleaf";
+    const ceramic = m.material === "ceramic";
+    // the desk chair's pads are covered in an office chair's mesh: holes, a seam all round, and it lets some light through
+    const mesh_ = m.material === "charcoal";
+    // cloth is covered in fine fibres, which catch the light along its edges
+    const fuzzy = mesh_ ? 0.025 : /^(forest|sage|mustard|oatmeal|knit)$/.test(m.material) ? 0.05 : 0;
     const mat = new THREE.MeshStandardMaterial({
+      transparent: clear,
+      opacity: clear ? 0.2 : 1,
+      depthWrite: !clear,
       // a varnish is only a smoother surface here
       roughness: d.arm ? 1 : d.rough * (1 - d.coat * 0.35),
       metalness: d.arm ? (m.material.startsWith("desk_lamp") ? 1 : 0) : d.metal,
       // only thin things show both sides; the rest would fight where two parts touch
-      side: m.material === "linen" || m.material.startsWith("potted") ? THREE.DoubleSide : THREE.FrontSide,
-      alphaTest: m.material.startsWith("potted") ? 0.5 : 0,
+      side: thin ? THREE.DoubleSide : THREE.FrontSide,
+      alphaTest: leafy ? 0.5 : 0,
     });
     mat.color.setRGB(...(d.map ? d.tint ?? [1, 1, 1] : d.color));
+    // (glass lets the light through rather than catching it: what shows is what it reflects)
+    if (clear) mat.color.setScalar(0.02);
     const keys = m.material === "keys";
     // the gaps between the keys are too narrow for the light map to say anything true
     const well = m.material === "keywell";
@@ -279,9 +387,16 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
     mat.metalnessMap = arm;
     mat.normalMap = normal;
     mat.normalScale.setScalar(d.normal ? d.bump ?? 1 : 0);
-    const atlas = atlases.find((a) => a.name === m.atlas);
+    const atlas = [...atlases, ...late].find((a) => a.name === m.atlas);
     mat.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, { uThin: { value: m.material === "linen" || m.material.startsWith("potted") ? 0.45 : 0 }, uSpecial: { value: new THREE.Vector3(well ? 0 : 1, well ? 0 : keys ? 0.12 : 1, keys ? 1 : 0) }, uLights: lights, uPeak: { value: atlas ? atlas.peak : peaks((s) => info.vertexLight[s]) }, ...beam });
+      Object.assign(shader.uniforms, {
+        uGlow: { value: shade ? new THREE.Vector3(1.9, 1.25, 0.72) : d.glow ? new THREE.Vector3(...d.glow).multiplyScalar(0.45) : new THREE.Vector3() },
+        uSteady: { value: d.glow ? 1 : 0 },
+        uFill: kitchen ? kitchenFill : noFill,
+        uAway: ceramic ? cupAway : m.material === "cork" ? cupGone : noFill,
+        uMug: cupFrame,
+        uInKitchen: m.material === "cork" ? noFill : inKitchen, uFuzz: { value: fuzzy },
+        uKitchenLight: kitchenLight, uThin: { value: thin ? 0.45 : 0 }, uSpecial: { value: new THREE.Vector3(well ? 0 : 1, well ? 0 : keys ? 0.12 : mesh_ ? 0.2 : 1, keys ? 1 : 0) }, uLights: lights, uPeak: { value: atlas ? atlas.peak : peaks((s) => info.vertexLight[s]) }, ...beam });
       if (atlas) {
         atlas.maps.forEach((t, i) => (shader.uniforms[`uLight${i}`] = { value: t }));
       }
@@ -306,27 +421,58 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          `#include <common>\n${linear}\n${varyings}\n${BEAM}\nuniform vec4 uPeak;\n${
+          `#include <common>\n${linear}\n${varyings}\n${BEAM}\nuniform vec4 uPeak; uniform vec3 uGlow; uniform float uSteady, uFill, uAway, uInKitchen, uFuzz; uniform vec3 uKitchenLight;${ceramic ? " uniform mat4 uMug;" : ""}\n${
             atlas ? "uniform sampler2D uLight0, uLight1, uLight2, uLight3;" : ""
           }`
         )
         .replace(
           "#include <lights_fragment_maps>",
           `vec3 baked = ${
-            atlas
-              ? "mixLight(texture2D(uLight0, vLightUv).rgb, texture2D(uLight1, vLightUv).rgb, texture2D(uLight2, vLightUv).rgb, texture2D(uLight3, vLightUv).rgb, uPeak)"
-              : "mixLight(vLightA, vLightB, vLightC, vLightD, uPeak)"
+            atlas && soft
+              ? // (only from texels close in brightness: one far off belongs to something else, beyond the door's edge)
+                "mixLight(texture2D(uLight0, vLightUv).rgb, texture2D(uLight1, vLightUv).rgb, texture2D(uLight2, vLightUv).rgb, texture2D(uLight3, vLightUv).rgb, uPeak); { vec3 sum = baked; float n = 1., c = dot(baked, vec3(.33)) + .002; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { if (i == 0 && j == 0) continue; vec2 o = vLightUv + vec2(float(i), float(j)) * 5. / vec2(textureSize(uLight0, 0)); vec3 t = mixLight(texture2D(uLight0, o).rgb, texture2D(uLight1, o).rgb, texture2D(uLight2, o).rgb, texture2D(uLight3, o).rgb, uPeak); float w = 1. - smoothstep(.12, .3, abs(dot(t, vec3(.33)) + .002 - c) / c); sum += t * w; n += w; } baked = sum / n; }"
+              : atlas
+                ? "mixLight(texture2D(uLight0, vLightUv).rgb, texture2D(uLight1, vLightUv).rgb, texture2D(uLight2, vLightUv).rgb, texture2D(uLight3, vLightUv).rgb, uPeak)"
+                : "mixLight(vLightA, vLightB, vLightC, vLightD, uPeak)"
           };
+          // (lit by lights that are on whatever the desk lamp is: as much of their light as with it on)
+          baked += pow(max(${atlas ? "texture2D(uLight2, vLightUv).rgb" : "vLightC"}, vec3(0.)), vec3(2.2)) * uPeak.z * max(vec3(uFill) - uLights[2], vec3(0.));
+          #ifdef USE_ENVMAP
+          // (a thing carried away from where its light was baked: the light all round, without the shadows of its place)
+          // (on the kitchen worktop, the kitchen's own light there: most on top, less on the sides, little underneath)
+          if (uAway > 0.) { vec3 around = getIBLIrradiance(geometryNormal) / PI; float up = inverseTransformDirection(geometryNormal, viewMatrix).y; vec3 there = uKitchenLight * max(.06, .42 + .4 * up); baked = mix(baked, mix(around, there, uInKitchen), uAway); }
+          ${
+            ceramic
+              ? // the inside of the mug was baked full of coffee, so it is black below that line: lit from its mouth instead, less the deeper
+                "vec3 at_ = (uMug * vec4(vRoom, 1.)).xyz; if (at_.y > .005 && at_.y < .0895 && dot(at_.xz, at_.xz) < .0372 * .0372) { vec3 mouth = normalize((viewMatrix * vec4(uMug[0].y, uMug[1].y, uMug[2].y, 0.)).xyz); vec3 there = mix(getIBLIrradiance(mouth) / PI, uKitchenLight, uInKitchen) * vec3(1., .92, .80) * exp((at_.y - .092) / .05); baked = mix(baked, there, max(uAway, smoothstep(.0888, .0845, at_.y))); }"
+              : ""
+          }
+          #endif
           irradiance += baked * PI;
+          reflectedLight.indirectDiffuse += baked * uFuzz * (.2 + pow(1. - saturate(dot(geometryNormal, geometryViewDir)), 3.));
+          // a lamp's shade shines with the bulb inside it; a bulb that is always on, always
+          totalEmissiveRadiance += uGlow * (uSteady > .5 ? vec3(1.) : uLights[2]);
           if (uBeam.r + uBeam.g > .004) {
-            IncidentLight ray; ray.color = uBeam * PI * beamAt(vRoom, inverseTransformDirection(geometryNormal, viewMatrix)); ray.direction = normalize((viewMatrix * vec4(uBeamDir, 0.)).xyz); ray.visible = true;
+            IncidentLight ray; ray.color = uBeam * PI * ${mesh_ ? ".5 * " : ""}beamAt(vRoom, inverseTransformDirection(geometryNormal, viewMatrix)); ray.direction = normalize((viewMatrix * vec4(uBeamDir, 0.)).xyz); ray.visible = true;
             reflectedLight.directDiffuse += ray.color * material.diffuseColor * RECIPROCAL_PI * uThin * max(0., dot(-geometryNormal, ray.direction));
             RE_Direct(ray, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
           }
           // corners the light does not reach should not shine either
           float reach = smoothstep(0., .16, dot(baked, vec3(.33)) / max(.004, dot(uLights[0] + uLights[2] * .35, vec3(.33))));
+          #ifdef USE_ENVMAP
           radiance += getIBLRadiance(geometryViewDir, geometryNormal, material.roughness) * mix(.3, 1., reach);
+          #endif
           irradiance *= uSpecial.x; radiance *= uSpecial.y;`
+        );
+      if (mesh_)
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+          { // (the pads lie flat on their pictures, in metres: the back 47 by 56 cm, the seat 50 by 48)
+            vec2 at_ = vMapUv / ${(d.scale ?? 1).toFixed(1)}, rim = abs(at_) - (vRoom.y > .6 ? vec2(.235, .28) : vec2(.25, .24)) + .075; float in_ = length(max(rim, 0.)) + min(max(rim.x, rim.y), 0.) - .075;
+            vec2 hole = at_ / vec2(.0062, .0046); hole.x += .5 * mod(floor(hole.y), 2.); float open_ = smoothstep(.34, .16, length((fract(hole) - .5) * vec2(.85, 1.)));
+            diffuseColor.rgb *= mix(.80, 1.12 - .85 * open_, smoothstep(.85, .35, max(fwidth(at_.x) / .0062, fwidth(at_.y) / .0046))) * (1. - .65 * exp(-pow((in_ + .026) / .0022, 2.))) * (1. + .35 * smoothstep(.016, 0., abs(in_ + .012)));
+          }`
         );
       // the keys' picture only says where the letters are
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -334,7 +480,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
         "vec4 drawn = texture2D(map, vMapUv); diffuseColor = uSpecial.z > .5 ? vec4(mix(vec3(.014), vec3(.72), drawn.r), 1.) : diffuseColor * drawn;"
       );
     };
-    mat.customProgramCacheKey = () => (atlas ? "atlas" : "vertex");
+    mat.customProgramCacheKey = () => (atlas ? (soft ? "atlas-soft" : ceramic ? "atlas-mug" : mesh_ ? "atlas-mesh" : "atlas") : "vertex");
     materials.set(key, mat);
     trash.push(mat);
     return mat;
@@ -346,109 +492,160 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   sash.position.set(hinge, 0, info.wall - 0.16);
   scene.add(sash);
   const targets: Desk["targets"] = { laptop: [], lamp: [], mug: [] };
-  const coffee = coffeeMaterial(lights, beam.uBeam);
+  const coffee = coffeeMaterial(lights, {
+    uWindow: { value: new THREE.Vector4(x0, x1, z0, z1) },
+    uPlane: { value: new THREE.Vector2(info.wall - 0.19, info.mullion) },
+    uBulb: { value: new THREE.Vector3(...info.bulb) },
+    uCup: cupFrame,
+    uMiddle: { value: new THREE.Vector3() },
+    uInKitchen: inKitchen,
+    uKitchenLight: kitchenLight,
+  });
   const dial = dialMaterial(lights, beam.uBeam);
   trash.push(coffee, dial);
 
-  await Promise.all(
-    info.meshes.map(async (m) => {
-      const g = new THREE.BufferGeometry();
-      const attr = (name: string, array: THREE.TypedArray, size: number, normalized = false) =>
-        g.setAttribute(name, new THREE.BufferAttribute(array, size, normalized));
-      attr("position", new Float32Array(bin, m.position[0], m.position[1]), 3);
-      attr("normal", new Int8Array(bin, m.normal[0], m.normal[1]), 4, true);
-      attr("uv", new Float32Array(bin, m.uv[0], m.uv[1]), 2);
-      if (m.uv1) attr("lightUv", new Uint16Array(bin, m.uv1[0], m.uv1[1]), 2, true);
-      if (m.light_sky && m.light_sun && m.light_lamp && m.light_screen) {
-        attr("lightA", new Uint8Array(bin, ...m.light_sky), 4, true);
-        attr("lightB", new Uint8Array(bin, ...m.light_sun), 4, true);
-        attr("lightC", new Uint8Array(bin, ...m.light_lamp), 4, true);
-        attr("lightD", new Uint8Array(bin, ...m.light_screen), 4, true);
-      }
-      g.setIndex(
-        new THREE.BufferAttribute(
-          m.wide ? new Uint32Array(bin, m.index[0], m.index[1]) : new Uint16Array(bin, m.index[0], m.index[1]),
-          1
-        )
-      );
-      trash.push(g);
-      const material =
-        m.object === "coffee"
-          ? coffee
-          : m.object === "dial"
-            ? dial
-          : m.object === "display"
-            ? new THREE.MeshBasicMaterial({ color: 0x000000 })
-            : await materialFor(m);
-      const mesh = new THREE.Mesh(g, material);
-      mesh.name = m.object;
-      if (m.object === "sash") {
-        mesh.position.copy(sash.position).negate();
-        sash.add(mesh);
-      } else {
-        scene.add(mesh);
-      }
-      if (/^(laptop|lid|keys|display)/.test(m.object)) targets.laptop.push(mesh);
-      if (m.object === "lamp") targets.lamp.push(mesh);
-      if (/^(mug|handle|coffee|coaster)/.test(m.object)) targets.mug.push(mesh);
-    })
-  );
+  // the lever turns where its stem goes through the sash
+  const leverTurn = new THREE.Group();
+  const pivot = new THREE.Vector3(...info.lever);
+  leverTurn.position.copy(pivot).sub(sash.position);
+  sash.add(leverTurn);
+  let gone = false;
+  // the chair and the mug can be moved, each about its own foot
+  const CHAIR = new THREE.Vector3(0.05, 0, 0.56);
+  const chair = new THREE.Group();
+  chair.position.copy(CHAIR);
+  let chairAt = 0;
+  const CUP = new THREE.Vector3(info.mug[0], info.desk + 0.006, info.mug[2]);
+  const cup = new THREE.Group();
+  cup.position.copy(CUP);
+  scene.add(cup);
+  let cupAt = 0;
+  // the coffee keeps its own surface level however the mug is held
+  const SURFACE = info.mug[1] - CUP.y;
+  const liquid = new THREE.Group();
+  scene.add(liquid);
+  let level = 1;
+  // the kitchen door turns on its hinge; the carafe stands on its plate (both come with the kitchen)
+  const houseInfo = info as DeskInfo & { door?: { hinge: [number, number, number] }; carafe?: { base: [number, number, number] } };
+  const HINGE = new THREE.Vector3(...(houseInfo.door?.hinge ?? [1.12, 0, 3.383]));
+  const doorTurn = new THREE.Group();
+  doorTurn.position.copy(HINGE);
+  const CARAFE = new THREE.Vector3(...(houseInfo.carafe?.base ?? [1.9, 0.94, 7.02]));
+  const carafe = new THREE.Group();
+  carafe.position.copy(CARAFE);
+  const COUNTER = new THREE.Vector3(1.55, 0.92, 7.0);
+  let hasKitchen = false;
+  // a thin stream of coffee from the spout, while it pours
+  const streamGeometry = new THREE.CylinderGeometry(0.0032, 0.0026, 1, 10, 1, true);
+  streamGeometry.translate(0, -0.5, 0);
+  const stream = new THREE.Mesh(streamGeometry, new THREE.MeshStandardMaterial({ color: 0x2a1408, roughness: 0.15, metalness: 0 }));
+  // (seen, but too small to see, until the kitchen is first drawn: so its shader is ready before the first pour)
+  stream.scale.setScalar(1e-4);
+  scene.add(stream);
+  trash.push(streamGeometry, stream.material as THREE.Material);
+  const build = async (m: MeshInfo, bin: ArrayBuffer, into: THREE.Object3D) => {
+    const g = new THREE.BufferGeometry();
+    const attr = (name: string, array: THREE.TypedArray, size: number, normalized = false) =>
+      g.setAttribute(name, new THREE.BufferAttribute(array, size, normalized));
+    attr("position", new Float32Array(bin, m.position[0], m.position[1]), 3);
+    attr("normal", new Int8Array(bin, m.normal[0], m.normal[1]), 4, true);
+    attr("uv", new Float32Array(bin, m.uv[0], m.uv[1]), 2);
+    if (m.uv1) attr("lightUv", new Uint16Array(bin, m.uv1[0], m.uv1[1]), 2, true);
+    if (m.light_sky && m.light_sun && m.light_lamp && m.light_screen) {
+      attr("lightA", new Uint8Array(bin, ...m.light_sky), 4, true);
+      attr("lightB", new Uint8Array(bin, ...m.light_sun), 4, true);
+      attr("lightC", new Uint8Array(bin, ...m.light_lamp), 4, true);
+      attr("lightD", new Uint8Array(bin, ...m.light_screen), 4, true);
+    }
+    g.setIndex(
+      new THREE.BufferAttribute(
+        m.wide ? new Uint32Array(bin, m.index[0], m.index[1]) : new Uint16Array(bin, m.index[0], m.index[1]),
+        1
+      )
+    );
+    trash.push(g);
+    const material =
+      m.object === "coffee"
+        ? coffee
+        : m.object === "dial"
+          ? dial
+        : m.object === "display"
+          ? new THREE.MeshBasicMaterial({ color: 0x000000 })
+          : await materialFor(m);
+    const mesh = new THREE.Mesh(g, material);
+    mesh.name = m.object;
+    // see-through things are drawn last, over what is behind them (the stage's second layer)
+    if ((material as THREE.Material).transparent) mesh.layers.set(1);
+    if (m.object === "sash") {
+      mesh.position.copy(sash.position).negate();
+      sash.add(mesh);
+    } else if (/^chair(metal|plastic|fabric)$/.test(m.object)) {
+      mesh.position.copy(CHAIR).negate();
+      chair.add(mesh);
+    } else if (m.object === "coffee") {
+      mesh.position.set(-CUP.x, -CUP.y - SURFACE, -CUP.z);
+      liquid.add(mesh);
+    } else if (/^(mug|handle)$/.test(m.object)) {
+      mesh.position.copy(CUP).negate();
+      cup.add(mesh);
+    } else if (m.object === "doorleaf") {
+      mesh.position.copy(HINGE).negate();
+      doorTurn.add(mesh);
+    } else if (m.object === "carafe") {
+      mesh.position.copy(CARAFE).negate();
+      carafe.add(mesh);
+    } else if (m.object === "lever") {
+      mesh.position.copy(pivot).negate();
+      leverTurn.add(mesh);
+    } else {
+      into.add(mesh);
+    }
+    if (/^(laptop|lid|keys|display)/.test(m.object)) targets.laptop.push(mesh);
+    if (m.object === "lamp") targets.lamp.push(mesh);
+    if (/^(mug|handle|coffee|coaster)/.test(m.object)) targets.mug.push(mesh);
+  };
+  await Promise.all(info.meshes.filter((m) => !m.file).map((m) => build(m, bin, scene)));
 
-  /* ------------------------------------------- the rest of the room, plain */
-  // Not traced: only seen from outside, through the window
-  {
-    const backdrop = new THREE.ShaderMaterial({
-      uniforms: { uLights: lights },
-      vertexShader: `varying vec3 vP; varying vec3 vN; void main() { vP = position; vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-      fragmentShader: `varying vec3 vP; varying vec3 vN; uniform vec3 uLights[4];
-        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float box(vec2 p, vec2 a, vec2 b) { return step(a.x, p.x) * step(p.x, b.x) * step(a.y, p.y) * step(p.y, b.y); }
-        void main() {
-          vec3 P = vP, a = vec3(.74, .72, .69); float glow = 0.;
-          if (vN.y > .5) {
-            // oak boards, and a rug where the chair stands
-            float board = floor(P.x / .19), plank = h(vec2(board, floor((P.z + board * .7) / 1.3)));
-            a = vec3(.26, .17, .10) * (.78 + .4 * plank) * (1. - .35 * smoothstep(.012, 0., abs(fract(P.x / .19) - .5) * .19 - .088));
-            float rug = box(P.xz, vec2(-.75, -.1), vec2(.95, 1.9)); a = mix(a, vec3(.32, .07, .06) * (.85 + .15 * step(.5, fract((P.x + P.z) * 6.))) * (1. - .45 * box(P.xz, vec2(-.65, 0.), vec2(.85, 1.8)) * step(.12, abs(fract(P.x * 2.) - .5) - .3)), rug);
-          } else if (vN.y < -.5) {
-            a = vec3(.82, .81, .79); glow = smoothstep(.22, .18, length(P.xz - vec2(0., 1.3)));
-          } else {
-            a *= 1. - .03 * step(.5, fract(P.y * 7. + P.x)); // a little texture in the paint
-            if (P.y < .1) a = vec3(.86, .85, .82); // skirting
-            if (vN.z < -.5) {
-              float door = box(P.xy, vec2(1.05, 0.), vec2(1.95, 2.1)), frame_ = door * (1. - box(P.xy, vec2(1.12, 0.), vec2(1.88, 2.03)));
-              a = mix(a, mix(vec3(.30, .20, .13) * (.9 + .1 * step(.5, fract(P.y * 3.))), vec3(.85, .84, .81), frame_), door);
-              float print_ = box(P.xy, vec2(-1.55, 1.05), vec2(-.35, 1.85)), inner = box(P.xy, vec2(-1.5, 1.1), vec2(-.4, 1.8));
-              vec3 art = mix(vec3(.85, .60, .30), vec3(.12, .20, .34), smoothstep(1.2, 1.7, P.y + .2 * sin(P.x * 5.))) * (1. - .5 * step(P.y, 1.25 + .1 * step(.4, fract(P.x * 4.))));
-              a = mix(a, mix(vec3(.04), art, inner), print_);
-            }
-          }
-          // corners gather shade
-          float edge = min(min(P.x + 2.4, 2.4 - P.x), min(min(P.y, 2.75 - P.y), min(P.z + .86, 3.4 - P.z)));
-          a *= .62 + .38 * smoothstep(0., .45, edge);
-          vec3 lamp = vec3(.66, 1.24, -.645) - P; float window_ = exp(-(P.z + .86) * .32) * (.55 + .45 * smoothstep(0., 2.5, P.y));
-          vec3 l = uLights[0] * .32 * window_ + uLights[2] * vec3(1., .72, .46) * (1.3 / (1. + dot(lamp, lamp) * .9) + .10) + uLights[3] * .03 * exp(-length(P - vec3(-.06, .9, -.45)));
-          gl_FragColor = vec4(a * l + vec3(1., .9, .75) * glow * (.6 + 2. * uLights[2].x), 1.);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    });
-    trash.push(backdrop);
-    const W = 2.4, H = 2.75, front = info.wall, back = 3.4;
-    const plane = (w: number, h: number, at: [number, number, number], turn: [number, number, number]) => {
-      const g = new THREE.PlaneGeometry(w, h);
-      trash.push(g);
-      const p = new THREE.Mesh(g, backdrop);
-      p.position.set(...at);
-      p.rotation.set(...turn);
-      scene.add(p);
-    };
-    plane(2 * W, back - front, [0, 0, (front + back) / 2], [-Math.PI / 2, 0, 0]); // floor
-    plane(2 * W, back - front, [0, H, (front + back) / 2], [Math.PI / 2, 0, 0]); // ceiling
-    plane(2 * W, H, [0, H / 2, back], [0, Math.PI, 0]); // back wall
-    plane(back - front, H, [-W, H / 2, (front + back) / 2], [0, Math.PI / 2, 0]);
-    plane(back - front, H, [W, H / 2, (front + back) / 2], [0, -Math.PI / 2, 0]);
-  }
+  /* --------------------------------------------- the rest of the room, later */
+  // Seen only on the way home and from outside: it need not hold up the desk.
+  const furnished = new THREE.Group();
+  furnished.add(chair);
+  let kitchenDone: (house: THREE.Object3D | null) => void = () => undefined;
+  const kitchenReady = new Promise<THREE.Object3D | null>((done) => (kitchenDone = done));
+  const room = (async () => {
+    const [roomBin, light] = await Promise.all([unpack(BASE + info.room), atlas("room")]);
+    if (gone) return null;
+    late.push(light);
+    await Promise.all(info.meshes.filter((m) => m.file === "room").map((m) => build(m, roomBin, furnished)));
+    if (gone) return null;
+    furnished.traverse((o) => o instanceof THREE.Mesh && o.geometry.computeBoundingSphere());
+    scene.add(furnished);
+    beamKey = ""; // the sun falls on the furniture too
+    // and the kitchen behind it, which only a trip for coffee needs: later still, and quietly if it is not there
+    if (info.meshes.some((m) => m.file === "house"))
+      (async () => {
+        const [houseBin, houseLight] = await Promise.all([unpack(BASE + "house.bin"), atlas("house")]);
+        if (gone) return;
+        late.push(houseLight);
+        const house = new THREE.Group();
+        house.add(doorTurn, carafe);
+        await Promise.all(info.meshes.filter((m) => m.file === "house").map((m) => build(m, houseBin, house)));
+        if (gone) return;
+        house.traverse((o) => o instanceof THREE.Mesh && o.geometry.computeBoundingSphere());
+        scene.add(house);
+        hasKitchen = true;
+        kitchenDone(house);
+      })().catch((error) => {
+        console.error("The kitchen could not be fetched:", error);
+        kitchenDone(null);
+      });
+    else kitchenDone(null);
+    return furnished;
+  })().catch((error) => {
+    console.error("The room could not be furnished:", error);
+    kitchenDone(null);
+    return null;
+  });
 
   /* ---------------------------------------------------------------- glass */
   const glass = new THREE.ShaderMaterial({
@@ -486,30 +683,90 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
 
   /* ---------------------------------------------------------------- steam */
   const steam = steamMaterial(lights, beam.uBeam);
+  const steams: THREE.Mesh[] = [];
   trash.push(steam);
   const puff = new THREE.PlaneGeometry(0.17, 0.3, 1, 24);
   puff.translate(0, 0.15, 0);
   trash.push(puff);
   for (const i of [0, 1]) {
     const p = new THREE.Mesh(puff, steam);
-    p.position.set(info.mug[0], info.mug[1] - 0.004, info.mug[2] + (i - 0.5) * 0.02);
     p.renderOrder = 5 + i;
+    // (it is drawn where the coffee was a moment ago, not where it hangs in the scene)
+    p.frustumCulled = false;
     p.onBeforeRender = () => {
       steam.uniforms.uSeed.value = i * 7.3;
       steam.uniformsNeedUpdate = true;
     };
     scene.add(p);
+    steams.push(p);
   }
+  const trail = steamTrail(steam);
+  /** How strongly the coffee steams now, and when the steam was last moved on */
+  let hot = 1;
+  let steamedAt = 0;
+
+  /** Up to the lips, handle to the right, its top tipped towards the face */
+  const liftCup = (lift: number, tip: number, eye: THREE.Camera) => {
+    const ex = tv[0].set(1, 0, 0).transformDirection(eye.matrixWorld);
+    const ey = tv[1].set(0, 1, 0).transformDirection(eye.matrixWorld);
+    const ez = tv[2].set(0, 0, 1).transformDirection(eye.matrixWorld);
+    const a = THREE.MathUtils.degToRad(tip);
+    const up = tv[3].copy(ey).multiplyScalar(Math.cos(a)).addScaledVector(ez, Math.sin(a)).normalize();
+    const handle = tv[4].copy(ex).addScaledVector(ez, 0.35);
+    handle.addScaledVector(up, -handle.dot(up)).normalize();
+    tm[0].makeBasis(handle, up, tv[5].crossVectors(handle, up));
+    tm[1].makeBasis(CUP_HANDLE, UP, tv[6].crossVectors(CUP_HANDLE, UP)).transpose();
+    tq.setFromRotationMatrix(tm[0].multiply(tm[1]));
+    // just under the eyes, where the rim and the coffee in it can be seen
+    const mouth = tv[7].set(0.01, -0.06, -0.16).applyMatrix4(eye.matrixWorld);
+    const rim = tv[8].set(0, 0.092, 0).applyQuaternion(tq);
+    const from = tv[9].copy(cup.position);
+    const turned = tq2.copy(cup.quaternion);
+    cup.position.copy(from).lerp(mouth.sub(rim), lift);
+    cup.quaternion.copy(turned).slerp(tq, lift);
+  };
+  /** The coffee's surface: level whatever the mug does, as high as it is full, never past the rim */
+  const pourInto = () => {
+    cup.updateMatrixWorld();
+    const axis = tv[10].set(0, 1, 0).applyQuaternion(cup.quaternion);
+    const cos = Math.max(0.2, axis.y);
+    const h = 0.009 + (SURFACE - 0.009) * level;
+    liquid.visible = level > 0.02;
+    // across the tipped mug the level surface is an ellipse, longer the more it leans
+    const slope = Math.sqrt(1 - cos * cos);
+    const rimLow = 0.092 * cos - 0.0405 * slope;
+    const y = Math.min(h * cos, rimLow - 0.004);
+    liquid.position.copy(cup.position).addScaledVector(axis, y / cos);
+    const r = INSIDE(Math.min(h, 0.088)) / 0.0364;
+    if (slope > 0.01) {
+      const towards = Math.atan2(axis.x, axis.z);
+      liquid.rotation.set(0, towards, 0);
+      liquid.scale.set(r, 1, r / cos);
+    } else {
+      liquid.rotation.set(0, 0, 0);
+      liquid.scale.set(r, 1, r);
+    }
+    // what the surface mirrors depends on where it is, and on the mug round it
+    cupFrame.value.copy(cup.matrixWorld).invert();
+    (coffee.uniforms.uMiddle.value as THREE.Vector3).copy(liquid.position);
+  };
 
   const outward = new THREE.Vector3(0, 0, -1).transformDirection(roomMatrix);
   const toRoom = new THREE.Matrix3().setFromMatrix4(roomMatrix.clone().invert());
   const v = new THREE.Vector3();
   let shown = "";
+  // the sunbeam's map, drawn once now: the curtain and the shades read it, and must find it there even
+  // when the shaders are got ready before the first picture
+  shine();
   return {
     scene,
     info,
     corners: info.corners.map((c) => new THREE.Vector3(...c)),
     targets,
+    furnished: room,
+    kitchenReady,
+    reflections: () => !!scene.environment,
+    sun: { uniforms: { ...beam, uKitchenLight: kitchenLight }, glsl: BEAM },
     setLight(l, lamp, screen) {
       const [sky, sun, bulb, glow] = lights.value;
       // the half of the sky that the window faces
@@ -524,6 +781,12 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       sun.set(beam.uBeam.value.r, beam.uBeam.value.g, beam.uBeam.value.b).multiplyScalar((facing / 0.85) * open * 0.6);
       sky.multiplyScalar(open);
       bulb.setScalar(lamp * 1.25);
+      // (by day the kitchen's lights come with the daylight bake; after dark with the lamp's)
+      kitchenFill.value = 1.25 * (1 - THREE.MathUtils.smoothstep(sky.dot(v.set(0.2126, 0.7152, 0.0722)), 0.5, 2.5));
+      if (kitchenLit) {
+        const lampOn = Math.max(bulb.x, kitchenFill.value);
+        kitchenLight.value.set(...(kitchenLit.sky as [number, number, number])).multiply(sky).add(v.set(...(kitchenLit.lamp as [number, number, number])).multiplyScalar(lampOn));
+      }
       dial.uniforms.uLume.value = l.night;
       glow.set(screen.r, screen.g, screen.b).multiplyScalar(0.9);
       shine();
@@ -533,8 +796,83 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
         reflect();
       }
     },
-    setWindow(open) {
+    get kitchen() {
+      return hasKitchen;
+    },
+    grip(what, point, along) {
+      const [thing, at_, dir] = {
+        lever: [leverTurn, LEVER_GRIP, LEVER_AXIS],
+        chair: [chair, CHAIR_GRIP, CHAIR_AXIS],
+        cup: [cup, CUP_GRIP, CUP_AXIS],
+        knob: [doorTurn, KNOB_GRIP, KNOB_AXIS],
+        carafe: [carafe, CARAFE_GRIP, CARAFE_AXIS],
+      }[what] as [THREE.Object3D, THREE.Vector3, THREE.Vector3];
+      thing.updateWorldMatrix(true, false);
+      point.copy(at_).applyMatrix4(thing.matrixWorld);
+      along.copy(dir).transformDirection(thing.matrixWorld);
+    },
+    setChair(state) {
+      chairAt = state;
+      // seated at the desk, pulled out towards whoever pulls it, or pushed in square
+      const k = Math.min(1, state), j = Math.max(0, Math.min(1, state - 1));
+      chair.position.set(CHAIR.x + 0.04 * k - 0.06 * j, 0, CHAIR.z + 0.18 * k - 0.34 * j);
+      chair.rotation.y = -0.16 * k + 0.28 * j;
+    },
+    setCup(place, carry, lift, tip, eye) {
+      cupAt = place * 7 + carry * 3 + lift + tip * 0.001;
+      cupAway.value = Math.min(1, place + carry);
+      cupGone.value = Math.min(1, place + carry * 3 + lift * 4);
+      inKitchen.value = kitchenLit ? place : 0;
+      // steam only gathers over a hot, full mug standing still
+      hot = lift < 0.02 && carry < 0.02 ? THREE.MathUtils.smoothstep(level, 0.04, 0.14) : 0;
+      const base = place > 0.5 ? COUNTER : CUP;
+      eye.updateMatrixWorld();
+      // where it stands, or carried upright in front of you, handle to the right
+      cup.position.copy(base);
+      // (on the worktop it stands as it was carried there, facing into the kitchen: handle to your right)
+      if (place > 0.5) cup.quaternion.setFromAxisAngle(UP, Math.PI + 0.2);
+      else cup.quaternion.identity();
+      if (carry > 0) {
+        const held = tv[0].set(0.15, -0.44, -0.36).applyMatrix4(eye.matrixWorld);
+        const yaw = Math.atan2(tv[1].set(0, 0, -1).transformDirection(eye.matrixWorld).x, -tv[1].z);
+        tq.setFromAxisAngle(UP, -yaw + 0.2);
+        cup.position.lerp(held, carry);
+        cup.quaternion.slerp(tq, carry);
+      }
+      if (lift > 0) liftCup(lift, tip, eye);
+      pourInto();
+    },
+    setCoffee(value) {
+      level = value;
+    },
+    setKitchen(door, carafeWork, pour) {
+      doorTurn.rotation.y = -door * THREE.MathUtils.degToRad(95);
+      // the carafe: up off its plate and over the mug, tipped so its spout is above the mug's middle
+      const lift = carafeWork <= 1 || carafeWork >= 3.5 ? 0 : carafeWork < 1.5 ? THREE.MathUtils.smoothstep(carafeWork, 1, 1.5) : carafeWork < 2.5 ? 1 : 1 - THREE.MathUtils.smoothstep(carafeWork, 2.5, 3);
+      const tilt = THREE.MathUtils.degToRad(72) * pour;
+      tq.setFromAxisAngle(tv[0].set(0, 0, 1), tilt);
+      const spout = tv[1].copy(CARAFE_SPOUT).applyQuaternion(tq);
+      const over = tv[2].set(COUNTER.x, COUNTER.y + 0.092 + 0.07, COUNTER.z).sub(spout);
+      // (first drawn out from under the maker's head, towards you, then up and across)
+      const ready = tv[3].set(COUNTER.x + 0.12, COUNTER.y + 0.2, CARAFE.z - 0.16);
+      const out = tv[6].copy(CARAFE).add(tv[7].set(0, 0.012, -0.2));
+      const aim = tv[4].copy(ready).lerp(over, THREE.MathUtils.smoothstep(pour, 0, 0.35));
+      carafe.position.copy(CARAFE).lerp(out, THREE.MathUtils.smoothstep(lift, 0, 0.45)).lerp(aim, THREE.MathUtils.smoothstep(lift, 0.35, 1));
+      carafe.quaternion.identity().slerp(tq, lift);
+      // the stream, from the spout straight down into the mug
+      const flowing = pour > 0.36 && lift > 0.95; // (once the spout is over the mug)
+      stream.visible = flowing;
+      if (flowing) {
+        carafe.updateMatrixWorld();
+        const top = tv[5].copy(CARAFE_SPOUT).applyMatrix4(carafe.matrixWorld);
+        const bottom = COUNTER.y + 0.009 + (SURFACE - 0.009) * level;
+        stream.position.copy(top);
+        stream.scale.set(1, Math.max(0.01, top.y - bottom), 1);
+      }
+    },
+    setWindow(open, lever) {
       sash.rotation.y = -open * 1.72; // swings out over the street
+      leverTurn.rotation.z = lever * Math.PI * 0.5; // from hanging down to pointing at the hinge
       opened = open;
       shine();
     },
@@ -543,8 +881,12 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       coffee.uniforms.uTime.value = seconds;
       steam.uniforms.uTime.value = seconds;
       steam.uniforms.uPuff.value = puff;
+      const steaming = trail(v.copy(liquid.position).setY(liquid.position.y - 0.004), hot, seconds - steamedAt);
+      steamedAt = seconds;
+      for (const p of steams) p.visible = steaming;
     },
     dispose() {
+      gone = true;
       trash.forEach((t) => t.dispose());
       blend.dispose();
       env?.dispose();

@@ -39,7 +39,13 @@ export async function warm(renderer: THREE.WebGLRenderer, jobs: Job[], stopped: 
       if (stopped()) break;
       const material = (o as THREE.Mesh).material as THREE.ShaderMaterial;
       // one of each kind is enough
-      const kind = material.isShaderMaterial ? `${material.vertexShader}${material.fragmentShader}` : `${material.type}${material.customProgramCacheKey()}`;
+      const m = material as unknown as THREE.MeshPhysicalMaterial;
+      const kind = material.isShaderMaterial
+        ? `${material.vertexShader}${material.fragmentShader}`
+        : [
+            m.type, m.customProgramCacheKey(), (o as THREE.SkinnedMesh).isSkinnedMesh, m.vertexColors, m.side, m.transparent, m.alphaTest > 0,
+            !!m.map, !!m.normalMap, !!m.alphaMap, !!m.roughnessMap, !!m.metalnessMap, !!m.emissiveMap, !!m.sheenColorMap, m.sheen > 0, m.clearcoat > 0, m.transmission > 0,
+          ].join(":");
       if (seen.has(kind)) continue;
       seen.add(kind);
       o.visible = true;

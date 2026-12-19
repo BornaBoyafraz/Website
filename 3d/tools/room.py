@@ -25,6 +25,8 @@ MULLION = 0.46  # the sash to the right of this opens
 CAMERA = dict(at=(0.03, -0.33, 1.19), to=(0.045, 0.86, 1.022), fov=50)
 LAPTOP = dict(x=-0.055, y=0.30, turn=3.0, lid=110)
 DISPLAY = (0.3456, 0.2234)
+# the doorway in the back wall, to the kitchen; the leaf turns about `hinge` (x, y), into the kitchen
+DOOR = dict(x0=1.06, x1=1.94, top=2.10, hinge=(1.12, -3.383))
 
 
 # ---------------------------------------------------------------- materials
@@ -188,12 +190,15 @@ def join(name, objs):
     return o
 
 
-def prop(asset, at, turn=0.0, size=None, name=None):
-    """Bring in a Poly Haven model, standing on `at`."""
+def prop(asset, at, turn=0.0, size=None, name=None, only=None):
+    """Bring in a Poly Haven model, standing on `at`. `only` picks the parts whose names end with it."""
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=f"{DL}/models/{asset}/{asset}.gltf")
     new = [o for o in bpy.data.objects if o not in before]
-    meshes = [o for o in new if o.type == "MESH"]
+    meshes = [o for o in new if o.type == "MESH" and (only is None or o.name.split(".")[0].endswith(only))]
+    others = [o for o in new if o.type != "MESH"]
+    for o in [o for o in new if o.type == "MESH" and o not in meshes]: bpy.data.objects.remove(o)
+    new = meshes + others
     bpy.context.view_layer.update()
     for o in meshes:
         mw = o.matrix_world.copy(); o.parent = None; o.data.transform(mw); o.matrix_world = Matrix()
@@ -409,7 +414,7 @@ def build():
     frame = material("frame", (0.028, 0.029, 0.032), 0.42, 0.3)
     stone = material("sill", tex=T + "/concrete_wall_003", scale=0.8, bump=0.4, tint=(1.0, 0.99, 0.97))
     steel = material("legs", (0.02, 0.02, 0.022), 0.45, 0.6)
-    floor = material("floor", (0.23, 0.15, 0.09), 0.45)
+    floor = material("floor", tex=DL + "/textures/oak_floor", scale=1 / 1.9, bump=0.6, tint=(1, 1, 1))
     white = material("ceiling", (0.82, 0.81, 0.79), 0.9)
     fixed = []
 
@@ -435,12 +440,19 @@ def build():
     sash = frame_rect("sashpart", MULLION + 0.030, w["x1"] - fw - 0.004, w["z0"] + fw + 0.004, w["z1"] - fw - 0.004, 0.042, fy0 - 0.012, fy1 - 0.012)
     hx = MULLION + 0.051; hz = 1.36
     chrome = material("handle", (0.62, 0.62, 0.63), 0.25, 1.0)
-    sash += [box("plate", hx - 0.011, hx + 0.011, fy0 - 0.019, fy0 - 0.012, hz - 0.05, hz + 0.05, chrome, 0.002), box("lever", hx - 0.008, hx + 0.008, fy0 - 0.046, fy0 - 0.032, hz - 0.105, hz + 0.01, chrome, 0.004), box("stem", hx - 0.006, hx + 0.006, fy0 - 0.036, fy0 - 0.016, hz - 0.006, hz + 0.006, chrome, 0.002)]
+    sash += [box("plate", hx - 0.011, hx + 0.011, fy0 - 0.019, fy0 - 0.012, hz - 0.05, hz + 0.05, chrome, 0.002), box("stem", hx - 0.006, hx + 0.006, fy0 - 0.036, fy0 - 0.016, hz - 0.006, hz + 0.006, chrome, 0.002)]
     sash = join("sash", sash)
+    # the lever turns on its own, so a hand can open the window
+    lever = box("lever", hx - 0.008, hx + 0.008, fy0 - 0.046, fy0 - 0.032, hz - 0.105, hz + 0.01, chrome, 0.004)
+    bpy.context.scene["lever"] = [hx, fy0 - 0.026, hz]
 
     # the rest of the room, mostly for the light it bounces back
-    fixed.append(box("floor", L, R, -3.4, WALL, -0.05, 0, floor)); fixed.append(box("ceiling", L, R, -3.4, WALL, H, H + 0.05, white))
-    fixed.append(box("side", L - 0.05, L, -3.4, WALL, 0, H, plaster)); fixed.append(box("side", R, R + 0.05, -3.4, WALL, 0, H, plaster)); fixed.append(box("back", L, R, -3.45, -3.4, 0, H, plaster))
+    fixed.append(box("floor", L, R, -3.4, WALL, -0.05, 0, floor, uv=1.0)); fixed.append(box("ceiling", L, R, -3.4, WALL, H, H + 0.05, white))
+    paint = material("wallpaint", (0.80, 0.79, 0.76), 0.75)
+    fixed.append(box("side", L - 0.05, L, -3.4, WALL, 0, H, paint)); fixed.append(box("side", R, R + 0.05, -3.4, WALL, 0, H, paint))
+    # the back wall, round a real doorway to the kitchen
+    for a in ((L, DOOR["x0"], 0, H), (DOOR["x1"], R, 0, H), (DOOR["x0"], DOOR["x1"], DOOR["top"], H)):
+        fixed.append(box("back", a[0], a[1], -3.45, -3.4, a[2], a[3], paint))
 
     linen = material("linen", (0.78, 0.75, 0.70), 0.9, Transmission_Weight=0.0, Subsurface_Weight=0.0)
     n, l = linen.node_tree.nodes, linen.node_tree.links
@@ -480,14 +492,43 @@ def build():
     # earphones in their case
     case = material("case", (0.86, 0.86, 0.85), 0.16, Coat_Weight=0.4); cs = slab("case", rounded(0.061, 0.046, 0.0205, 14), 0, 0.0215, case, 0.0088, 6); cs.data.transform(Matrix.Translation((0.395, 0.205, DESK)) @ Matrix.Rotation(math.radians(24), 4, "Z")); fixed.append(cs)
     bpy.context.scene["corners"] = [list(c) for c in corners]
-    return dict(fixed=fixed, sash=sash, curtains=cur, dial=dial, coffee=coffee, display=display, corners=corners, props=props)
+    import furniture
+    furnished, plants = furniture.build()
+    # the door's leaf turns, so it is not merged with the room
+    leaf = next(o for o in furnished if o.name == "doorleaf"); furnished.remove(leaf)
+    # the kitchen is behind the back wall now: nothing of the bedroom may poke through it
+    for o in plants:
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if any(v.co.y < -3.395 for v in f.verts)], context="FACES"); bm.to_mesh(o.data); bm.free()
+    if os.environ.get("DOOR"):  # for a preview: open it this many degrees
+        hx, hy = DOOR["hinge"]
+        leaf.data.transform(Matrix.Translation((hx, hy, 0)) @ Matrix.Rotation(math.radians(-float(os.environ["DOOR"])), 4, "Z") @ Matrix.Translation((-hx, -hy, 0)))
+    import house
+    kitchen = house.build()
+    return dict(fixed=fixed, sash=sash, lever=lever, curtains=cur, dial=dial, coffee=coffee, display=display, corners=corners, props=props, room=furnished, plants=plants,
+                leaf=leaf, house=kitchen["fixed"], carafe=kitchen["carafe"], houseplants=kitchen["plants"])
 
 
-def camera():
+VIEWS = {
+    "desk": CAMERA,
+    # coming home: just inside the window, looking into the room
+    "home": dict(at=(0.9, 0.35, 1.6), to=(0.9, -3.0, 1.25), fov=58),
+    "bed": dict(at=(1.6, -0.3, 1.5), to=(-1.2, -2.6, 0.7), fov=60),
+    "back": dict(at=(-1.6, -2.4, 1.55), to=(0.4, 0.86, 1.1), fov=62),
+    # from the bedroom, through the doorway (render with DOOR=90 to open it)
+    "door": dict(at=(1.5, -2.2, 1.6), to=(1.6, -7.0, 1.15), fov=60),
+    # in the kitchen: the counter, the coffee maker, the table, and back to the door
+    "kitchen": dict(at=(1.15, -4.35, 1.62), to=(1.75, -7.4, 1.0), fov=62),
+    "coffee": dict(at=(1.62, -6.05, 1.42), to=(1.85, -7.2, 1.02), fov=50),
+    "table": dict(at=(2.9, -6.3, 1.6), to=(0.3, -4.0, 0.85), fov=64),
+}
+
+
+def camera(view="desk"):
     s = bpy.context.scene; c = bpy.data.cameras.new("cam"); o = bpy.data.objects.new("cam", c); s.collection.objects.link(o)
-    at, to = Vector(CAMERA["at"]), Vector(CAMERA["to"])
+    v = VIEWS[view]; at, to = Vector(v["at"]), Vector(v["to"])
     o.matrix_world = Matrix.Translation(at) @ (to - at).to_track_quat("-Z", "Y").to_matrix().to_4x4()
-    c.sensor_fit = "VERTICAL"; c.angle = math.radians(CAMERA["fov"]); c.clip_start = 0.01; s.camera = o
+    c.sensor_fit = "VERTICAL"; c.angle = math.radians(v["fov"]); c.clip_start = 0.01; s.camera = o
 
 
 def cycles(samples, denoise=True):
@@ -506,12 +547,14 @@ def light(state):
     lamp    the desk lamp, and a faint glow from the rest of the room
     screen  the MacBook's display, white
     preview a little of everything
+    The kitchen behind the back door has no window: its lights are on in sky and lamp (house.light).
     """
     s = bpy.context.scene; every = state == "preview"
+    kitchen = state in ("sky", "lamp") or every  # an inner room: its lights are on whenever anyone is in it
     for o in [o for o in s.objects if o.type == "LIGHT"]: bpy.data.objects.remove(o)
     for m in bpy.data.materials:  # the bulb only shines when the lamp is on
         b = m.node_tree and m.node_tree.nodes.get("Principled BSDF")
-        if b: b.inputs["Emission Strength"].default_value = 1.0 if state == "lamp" and m.name.startswith("desk_lamp") else 0.0
+        if b: b.inputs["Emission Strength"].default_value = m.get("glow", 1.0) if (state == "lamp" and m.name.startswith("desk_lamp")) or (kitchen and m.name.startswith("kitchenglow")) else 0.0
     w = bpy.data.worlds.new(state); s.world = w; w.use_nodes = True; n, l = w.node_tree.nodes, w.node_tree.links; bg = n["Background"]
     if state == "sky" or every:
         t = n.new("ShaderNodeTexCoord"); x = n.new("ShaderNodeSeparateXYZ"); r = n.new("ShaderNodeMapRange"); r.inputs[1].default_value = -0.02; r.inputs[2].default_value = 0.05; r.inputs[3].default_value = 0.33; r.inputs[4].default_value = 1
@@ -526,7 +569,13 @@ def light(state):
     if state == "lamp":
         la = bpy.data.lights.new("bulb", "SPOT"); la.energy = 26; la.color = (1.0, 0.66, 0.36); la.spot_size = math.radians(118); la.spot_blend = 0.5; la.shadow_soft_size = 0.03
         o = bpy.data.objects.new("bulb", la); s.collection.objects.link(o); o.matrix_world = Matrix.Translation(LAMP_HEAD) @ Vector(LAMP_AIM).to_track_quat("-Z", "Y").to_matrix().to_4x4()
-        g = bpy.data.lights.new("glow", "POINT"); g.energy = 3; g.color = (1, 0.7, 0.42); g.shadow_soft_size = 0.4; o = bpy.data.objects.new("glow", g); s.collection.objects.link(o); o.location = (-1.6, -2.4, 1.9)
+        import furniture
+        for name, power, size in (("left", 9, 0.03), ("right", 9, 0.03), ("floor", 16, 0.04), ("lantern", 32, 0.08)):
+            g = bpy.data.lights.new(name, "POINT"); g.energy = power; g.color = (1.0, 0.68, 0.40); g.shadow_soft_size = size
+            o = bpy.data.objects.new(name, g); s.collection.objects.link(o); o.location = furniture.LAMPS[name]
+    if kitchen:
+        import house
+        house.light(s)
     if state == "screen":
         c = [Vector(p) for p in s["corners"]]; mid = sum(c, Vector()) / 4; right = (c[1] - c[0]).normalized(); up = (c[0] - c[3]).normalized(); out = right.cross(up)
         a = bpy.data.lights.new("display", "AREA"); a.shape = "RECTANGLE"; a.size, a.size_y = DISPLAY; a.energy = 4; a.spread = math.radians(150)
@@ -552,9 +601,9 @@ def render(path, w=1440, h=900):
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "preview"
-    parts = build(); camera()
+    parts = build(); camera(os.environ.get("VIEW", "desk"))
     print("display corners", parts["corners"])
     if mode == "preview":
         cycles(int(os.environ.get('SPP', 24)))
         for st in sys.argv[2:] or ["preview"]:
-            light(st); render(f"{OUT}/preview_{st}.jpg", 960, 600)
+            light(st); render(f"{OUT}/preview_{os.environ.get('VIEW', 'desk')}_{st}.jpg", 960, 600)

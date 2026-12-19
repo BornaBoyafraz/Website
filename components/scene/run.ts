@@ -4,15 +4,26 @@ import { signPlace, signSpots, type Sign } from "./boards";
 import { printPage } from "./print";
 import { blend, lightAt, type Light } from "./sky/light";
 import { watch } from "./sky/now";
-import { flight, type Flight } from "./flight";
+import { blend as blendMoments, drink, fetchCoffee, flight, into, outOf, type Flight } from "./flight";
+import { follow, gliding, type Eye, type Glide } from "./follow";
+import { createSounds, type SoundName } from "./sound";
+import type { Hole } from "./film";
 import { aim, createStage, inside, type Stage, type Thing } from "./stage";
 import {
   BOARDS,
   BOARD_SPOT,
   clamp01,
+  AT_REST,
+  atDoor,
   deskPose,
   DISPLAY,
+  type Door,
+  doorPoint,
+  galleryPose,
   ease,
+  HOME,
+  inKitchen,
+  roomPoint,
   mix,
   mixPose,
   overlay,
@@ -20,7 +31,7 @@ import {
   roomMatrix,
   screenPose,
   SECTIONS,
-  signPose,
+  street,
   type Board,
   type BoardId,
   type Layout,
@@ -30,12 +41,6 @@ import {
   travel,
 } from "./tour";
 
-/** Centre line of King Street (see public/scene/city/city.json). */
-const KING = { x0: -1980, x1: 1580, y0: 503.72, y1: 488.88, bend: -9 };
-const street = (x: number) => {
-  const k = (x - KING.x0) / (KING.x1 - KING.x0);
-  return KING.y0 + (KING.y1 - KING.y0) * k + KING.bend * 4 * k * (1 - k);
-};
 /** Widths of the boards in metres. */
 const WIDE: Record<BoardId, [wide: number, portrait: number]> = {
   about: [15, 10],
@@ -77,7 +82,16 @@ export type Hooks = {
   ready(): void;
   flat(error: unknown): void;
 };
-export type Run = { go(id: SectionId): void; outside(): void; showSign(id: string, gently?: boolean): void; stop(): void };
+export type Run = {
+  go(id: SectionId): void;
+  outside(): void;
+  /** From the contact page on the MacBook to its own screen, without leaving the desk */
+  toLaptop(): void;
+  showSign(id: string, gently?: boolean): void;
+  /** Sound on or off */
+  sound(on: boolean): void;
+  stop(): void;
+};
 
 export function clockText(hours: number) {
   const m = Math.floor(hours * 60);
@@ -89,8 +103,9 @@ const TIP: Record<Thing, string> = {
   window: "Go outside",
   laptop: "Use the laptop",
   lamp: "Switch the lamp",
-  mug: "Careful, it's hot",
+  mug: "Have a sip",
 };
+const EMPTY = "Get more coffee";
 /** What the display throws on the desk, by what it shows. */
 const SHINE: Record<string, [number, number, number]> = { about: [0.8, 0.82, 0.86], contact: [0.8, 0.82, 0.86], "": [0.09, 0.062, 0.048] };
 const DARK: [number, number, number] = [0.07, 0.06, 0.08];
@@ -233,10 +248,37 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   /* -------------------------------------------------------------- scroll */
   /* Scrolling moves the camera from stop to stop. Let go between two of them, and it
      flies on to the next one in the same direction instead of hanging in the air. */
-  let glide: { from: number; to: number; at: number; time: number } | null = null;
-  /** A flight straight to somewhere, not along the route */
-  let flying: { path: Flight; at: number } | null = null;
-  let breakOff = () => undefined as void;
+  let glide: Glide | null = null;
+  /** A flight straight to somewhere, not along the route: to a section ("go"), or into or out of a project's building */
+  /** A flight straight to somewhere, not along the route: to a section ("go"), into or out of a project's
+   * building, or something done at home ("act": a sip, a trip to the kitchen) */
+  let flying: { path: Flight; at: number; kind: "go" | "into" | "out" | "act" } | null = null;
+  /** How full the mug is, and as it is shown (it goes down with each sip) */
+  let coffee = 1;
+  let coffeeShown = 1;
+  let lastSip = 0;
+  /** How much one sip takes: a real one when you reach for the mug, a little one on getting home */
+  let sipSize = 0.34;
+  /**
+   * Leaving something half done that cannot simply be blended away (up from the desk with the mug, in the
+   * kitchen, pouring): the picture dips to black, and comes back with you at the desk, the mug on it.
+   */
+  let dipping: { at: number; then: () => void; done: boolean; specific: boolean } | null = null;
+  let dip = 0;
+  const messy = (m: Moment | null) =>
+    !!m && ((m.carry ?? 0) > 0.01 || (m.cupAt ?? 0) > 0.01 || (m.door ?? 0) > 0.01 || (m.carafe ?? 0) > 0.01 || (m.pour ?? 0) > 0.01 || (m.knob ?? 0) > 0.01 || inKitchen(m));
+  const cut = (then: () => void, specific = true) => {
+    // (whatever started meanwhile, after the cut began, is left alone)
+    const cutFrom = flying;
+    const guarded = () => {
+      if (flying === cutFrom) then();
+    };
+    if (dipping && !dipping.done) {
+      // a link, the MacBook or a project, chosen during the dip, is what happens; a scroll does not replace one
+      if (specific || !dipping.specific) Object.assign(dipping, { then: guarded, specific });
+    } else dipping = { at: performance.now(), then: guarded, done: false, specific };
+  };
+  let breakOff = (scrolled?: boolean) => undefined as void;
   let heading = 1;
   let quiet = 0;
   let held = false;
@@ -244,17 +286,19 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   const stopGlide = () => {
     moved = true;
     glide = null;
+    quiet = performance.now(); // (the page only moves after this: it is not at rest, whatever it looks like)
     breakOff();
   };
-  const glideTo = (to: number, seconds: number) => {
-    const from = window.scrollY;
+  const glideTo = (to: number, seconds: number, since = performance.now()) => {
+    // from where the picture is (it follows the page a little behind), at the speed it has: no jump, no stop
+    const from = Math.max(eye.y, window.scrollY) > tops.index - layout.h ? window.scrollY : eye.y;
     if (Math.abs(to - from) < 2) return;
     if (still.matches) return window.scrollTo({ top: to, behavior: "instant" });
     heading = Math.sign(to - from);
-    glide = { from, to, at: performance.now(), time: seconds * 1000 };
+    glide = { from, to, at: since, time: seconds * 1000, push: Math.min(2.6, Math.max(0, (eye.speed * seconds) / (to - from))) };
   };
   const onScrollOff = () => {
-    if (flying && Math.abs(window.scrollY - lastY) > 2) breakOff();
+    if (flying && Math.abs(window.scrollY - lastY) > 2) breakOff(true);
   };
   const onScroll = () => {
     onScrollOff();
@@ -265,9 +309,11 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     }
     lastY = y;
   };
-  const settle = (now: number) => {
+  const settle = (now: number, since: number) => {
     if (glide || flying || held || still.matches || now - quiet < 170) return;
     const at = window.scrollY;
+    // (the picture is still catching up with the page)
+    if (Math.abs(at - eye.y) > layout.h * 0.12) return;
     const { stops } = marks;
     if (stops.some((s) => at >= s.from - 1.5 && at <= s.to + 1.5)) return;
     const next = stops.findIndex((s) => s.from > at);
@@ -279,7 +325,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     // the way there, and how much of it is left
     const leg = Math.max(1, ahead.from - behind.to);
     const left = Math.abs(to - at) / leg;
-    glideTo(to, Math.max(0.55, ahead.seconds * Math.pow(left, 0.55)));
+    glideTo(to, Math.max(0.55, ahead.seconds * Math.pow(left, 0.55)), since);
   };
   const hold = (e: Event) => {
     held = e.type !== "pointerup" && e.type !== "pointercancel" && e.type !== "touchend" && e.type !== "touchcancel";
@@ -328,18 +374,65 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     if (what === "window") toCity();
     if (what === "laptop") hooks.openLaptop();
     if (what === "lamp") lampOn = lamp < 0.5;
-    if (what === "mug") puff = 1;
+    if (what === "mug" && stage && now3) {
+      // a sip; or, when it is empty, a trip to the kitchen for more (without the kitchen, it simply fills)
+      const seated = marks.route.at(0);
+      // (without motion, simply: a sip, or a full mug again)
+      if (still.matches) coffee = coffee > 0.04 ? Math.max(0, coffee - 0.34) : 0.92;
+      else if (coffee > 0.04) {
+        sipSize = 0.34;
+        flying = { path: drink(seated), at: performance.now(), kind: "act" };
+      } else if (stage.kitchen) {
+        sipSize = 0.2;
+        flying = { path: fetchCoffee(seated), at: performance.now(), kind: "act" };
+      } else coffee = 1;
+      puff = 1;
+      setThing(null);
+    }
   };
   window.addEventListener("pointermove", onMove);
   document.addEventListener("click", onClick);
+  /** The hint stands beside what it is about, or beside the pointer for the window, and never on the things on the desk. */
+  const DESK = ["laptop", "lamp", "mug"] as const;
+  let edges: Record<(typeof DESK)[number], { x0: number; y0: number; x1: number; y1: number }> | null = null;
+  const placeTip = () => {
+    if (!thing || !stage) return;
+    edges ??= Object.fromEntries(
+      DESK.map((k) => {
+        const e = stage!.outline(k);
+        return [k, { x0: e.x0 * layout.w, y0: e.y0 * layout.h, x1: e.x1 * layout.w, y1: e.y1 * layout.h }];
+      })
+    ) as NonNullable<typeof edges>;
+    const { offsetWidth: w, offsetHeight: h } = parts.tip;
+    const { x, y } = mouse;
+    const all = Object.values(edges);
+    const pointer = { x0: x - 14, y0: y - 10, x1: x + 18, y1: y + 24 };
+    const own = thing !== "window" ? edges[thing] : all.find((e) => x > e.x0 && x < e.x1 && y > e.y0 && y < e.y1) ?? pointer;
+    const spots = [
+      [x - w / 2, own.y1 + 8],
+      [x - w / 2, own.y0 - h - 8],
+      [own.x1 + 8, y - h / 2],
+      [own.x0 - w - 8, y - h / 2],
+    ].map(([a, b]) => {
+      const left = Math.min(Math.max(a, 8), layout.w - w - 8);
+      const top = Math.min(Math.max(b, 54), layout.h - h - 8);
+      const over = [...all, pointer].some((e) => left < e.x1 && left + w > e.x0 && top < e.y1 && top + h > e.y0);
+      return { left, top, far: Math.hypot(left + w / 2 - x, top + h / 2 - y) + (over ? 1e4 : 0) };
+    });
+    const best = spots.reduce((a, b) => (b.far < a.far ? b : a));
+    // (between the lamp's arms there is no place for it: the note on the window says the same)
+    parts.tip.dataset.on = thing === "window" && best.far > 200 ? "0" : "1";
+    parts.tip.style.transform = `translate(${best.left.toFixed(1)}px, ${best.top.toFixed(1)}px)`;
+  };
   const setThing = (next: Thing | null) => {
     if (next !== thing) {
       thing = next;
+      edges = null; // (measured again: the camera is never twice in quite the same place)
       root.classList.toggle("can-click", !!next);
-      if (next) parts.tip.textContent = TIP[next];
-      parts.tip.dataset.on = next ? "1" : "0";
+      if (next) parts.tip.textContent = next === "mug" && coffee <= 0.04 ? EMPTY : TIP[next];
+      else parts.tip.dataset.on = "0";
     }
-    if (next) parts.tip.style.transform = `translate(${Math.min(mouse.x + 18, layout.w - 170)}px, ${mouse.y + 22}px)`;
+    placeTip();
   };
 
   /* --------------------------------------------------- the light outside */
@@ -367,7 +460,13 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     lightRead = now;
     stage?.setLight(l, jump);
     root.style.setProperty("--night", l.night.toFixed(2));
-    const text = clockText(l.now.hours) + (l.now.weather.words ? `, ${l.now.weather.words}` : "");
+    tell(l.now.weather.words);
+  };
+  /** The clock in the bar, right to the minute; the light only needs reading now and then. */
+  let told = -1;
+  const tell = (weatherWords: string) => {
+    told = performance.now();
+    const text = clockText(outside.hours()) + (weatherWords ? `, ${weatherWords}` : "");
     if (text !== words) {
       words = text;
       const [time, ...rest] = text.split(", ");
@@ -387,16 +486,46 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       const b = p[(i + 1) % 4];
       return s + a.x * b.y - b.x * a.y;
     }, 0) / 2;
+  /* The boards and the contact page stay readable to screen readers and the Tab key when they are out of
+     the camera's sight: set aside instead of hidden. Tabbing into one flies the camera to it. */
+  const aside = new Set<HTMLElement>([parts.contact, ...BOARDS.flatMap((id) => (parts.boards[id] ? [parts.boards[id]!] : []))]);
   const hide = (el: HTMLElement) => {
-    if (el.style.visibility !== "hidden") el.style.visibility = "hidden";
+    if (aside.has(el)) {
+      if (el.style.opacity === "0" && el.style.visibility === "visible") return;
+      el.style.visibility = "visible";
+      el.style.opacity = "0";
+      el.style.pointerEvents = "none";
+      el.style.transform = "translate(-300vw, 0)";
+    } else if (el.style.visibility !== "hidden") el.style.visibility = "hidden";
   };
   const lay = (el: HTMLElement, w: number, h: number, p: { x: number; y: number }[] | null, alpha = 1) => {
     const on = p && alpha > 0.01 && area(p) > 400 && Math.max(...p.map((q) => q.x)) > 0 && Math.min(...p.map((q) => q.x)) < layout.w;
-    if (!on) return hide(el);
+    if (!on) {
+      hide(el);
+      return false;
+    }
     el.style.visibility = "visible";
     el.style.opacity = alpha.toFixed(3);
+    el.style.pointerEvents = "";
     el.style.transform = overlay(w, h, p);
+    return true;
   };
+  /* The display's page and the note lie under the picture, seen through holes cut in it (film.ts), so that a mug
+     or a hand can pass in front of them. While the still picture fades they lie on top, as they did on it. */
+  let under = false;
+  const layUnder = (el: HTMLElement, w: number, h: number, corners: THREE.Vector3[] | null, alpha: number, round = 0): Hole | null => {
+    if (!lay(el, w, h, corners && points(corners), alpha) || !under) return null;
+    // the hole does the fading
+    el.style.opacity = "1";
+    return { corners: corners!, alpha, round };
+  };
+  const sought = (id: SectionId) => () => {
+    // already there (give or take): nothing to do
+    if (Math.abs(window.scrollY - tops[id]) < layout.h * 0.3) return;
+    go(id);
+  };
+  const seekers = [...BOARDS.map((id) => [parts.boards[id], sought(id)] as const), [parts.contact, sought("contact")] as const];
+  for (const [el, f] of seekers) el?.addEventListener("focusin", f);
 
   /* While the city loads, the laptop's words already lie on the still picture. */
   preview = () => {
@@ -417,17 +546,51 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   };
   preview();
 
-  let y = window.scrollY;
-  let speed = 0;
+  const eye: Eye = { y: window.scrollY, speed: 0, flown: 0 };
   let zoom = 0;
   let visiting: Sign | null = null;
+  /** The door of the building you are in, or on your way into or out of */
+  let building: Door | null = null;
+  /** In front of that door, if there is no room behind it to walk into */
+  let doorstep: Moment | null = null;
+  let waited = 0;
+  /** The place a project's page keeps for its picture: the one on the wall falls right on it. Narrow or low screens
+   * show the page's own picture instead, and the bare wall behind it. */
+  const roomy = () => layout.w >= 900 && layout.h >= 620 && layout.w / layout.h >= 1.15;
+  let kept: { id: string; x: number; y: number; wide: number } | null = null;
+  const slot = (id: string) => {
+    if (!roomy()) return null;
+    // (measured while the page is at its top; the first screen stays where it is as the rest comes up over it)
+    const page = parts.panel.querySelector<HTMLElement>(".exhibit");
+    if (page?.dataset.id === id && parts.panel.scrollTop < 1) {
+      const r = page.querySelector(".print")?.getBoundingClientRect();
+      if (r && r.width > 60) kept = { id, x: r.left + r.width / 2, y: r.top + r.height / 2, wide: r.width };
+    }
+    return kept;
+  };
+  let laying = 0;
+  /** Where you stand in the room just now */
+  let spot: { x: number; y: number; z: number; turn: number; tilt: number; fov: number } | null = null;
+  /** What hangs in the gallery: this project's print, in its own light */
+  const hang = (s: Sign) => {
+    const p = projects.find((q) => q.id === s.id)!;
+    import("./covers")
+      .then(({ cover }) => cover(p, 1200))
+      .catch(() => null)
+      .then((picture) => stage?.gallery.show({ color: p.color, cover: picture, title: p.title }));
+  };
+  /** The sign whose stop the page was moved to, once its building had been entered */
+  let settled: Sign | null = null;
+  let cover = 0;
+  let onWall = false;
+  let onGround = false;
   let first = true;
   let from: Moment | null = null; // where the camera was when it set off
   let trip = 1;
   let veil = 1; // black at the start, until the picture is there
-  let cutting = false;
   let seconds = 0;
   let last = performance.now();
+  let opened = 0;
   let lastSection: SectionId | null = null;
   const screen = new THREE.Color(...SHINE[""]);
   const wanted_ = new THREE.Color();
@@ -459,6 +622,54 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   };
   let now3: Moment | null = null;
 
+  /* the window, the chair and the mug make their sounds as they happen */
+  const sounds = createSounds();
+  type Heard = Record<"hand" | "open" | "grab" | "chair" | "sip" | "knob" | "door" | "carry" | "pour" | "carafe" | "step" | "land" | "gate" | "eye", number>;
+  let stepSound = 0;
+  let heard: Heard | null = null;
+  let lastHeard = 0;
+  const listen = (m: Moment) => {
+    const was = heard;
+    const home = inside(m);
+    heard = {
+      hand: m.hand ?? 0, open: m.open, grab: m.grab ?? 0, chair: m.chair ?? 2, sip: m.sip ?? 0, knob: m.knob ?? 0, door: m.door ?? 0,
+      carry: m.carry ?? 0, pour: m.pour ?? 0, carafe: m.carafe ?? 0, step: m.step ?? 0, land: m.land ?? 0, gate: m.gate ?? 0, eye: home ? roomPoint(m).y : 9,
+    };
+    // only near home, as things really move: not when the page jumps somewhere, after a pause, or in steps
+    const gap = performance.now() - lastHeard;
+    lastHeard = performance.now();
+    // (a slow frame is still a frame: a busy computer or a small phone must not lose its sounds; only a real
+    // gap, like a tab coming back after a while, is skipped)
+    if (!was || still.matches || gap > 1500 || (!building && Math.hypot(m.x - HOME.x, m.y - HOME.y, m.up - HOME.up) > 60)) return;
+    if (Math.abs(heard.open - was.open) > 0.5 || (["hand", "grab", "sip", "chair", "knob", "carafe", "step"] as const).some((k) => Math.abs(heard![k] - was[k]) > 1.2)) return;
+    const up = (k: keyof Heard, v: number) => was[k] < v && heard![k] >= v;
+    const down = (k: keyof Heard, v: number) => was[k] > v && heard![k] <= v;
+    // (out in the air the hand is only ever counted from 4 back to 0, which is no lever)
+    if (inside(m) && (up("hand", 1.15) || down("hand", 1.85))) sounds.play("lever");
+    if (up("open", 0.015)) sounds.play("swing");
+    if (down("open", 0.05)) sounds.play("shut");
+    if (up("grab", 1.05) || up("chair", 0.25)) sounds.play("chair");
+    if (down("chair", 0.8)) sounds.play("chair", 0.6);
+    if (home && down("eye", 1.32)) sounds.play("sit");
+    if (up("sip", 1.9)) sounds.play("sip");
+    if (up("sip", 2.92) || down("carry", 0.06)) sounds.play("cup-down");
+    if (up("sip", 1.1) || up("carry", 0.06)) sounds.play("cup-up");
+    if (up("gate", 0.14)) sounds.play("gate-open");
+    if (down("gate", 0.92)) sounds.play("gate-close");
+    if (up("knob", 1.15)) sounds.play("door-open");
+    if (down("door", 0.06)) sounds.play("door-close");
+    if (up("pour", 0.3)) sounds.play("pour");
+    if (up("carafe", 2.92)) sounds.play("carafe-down");
+    if (up("land", 0.02)) sounds.play("land");
+    // a footstep each time the count goes past a whole number: oak in the room, stone anywhere else
+    // (only as the count goes up: a count being wound back after a walk is no walking)
+    // (counted a hair before the whole number: standing still at 3, the count wavers between 2.9999 and 3)
+    if (Math.floor(heard.step + 0.02) > Math.floor(was.step + 0.02)) {
+      stepSound = (stepSound % 4) + 1;
+      sounds.play(`step-${home && !inKitchen(m) ? "wood" : "tile"}-${stepSound}` as SoundName, 0.9);
+    }
+  };
+
   const tick = (now: number) => {
     raf = requestAnimationFrame(tick);
     const real = (now - last) / 1000;
@@ -469,75 +680,124 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     const state = hooks.state();
     const H = layout.h;
 
+    // (a glide goes on from the frame before: not even one frame stands still)
+    if (!glide && !state.openId && !state.laptop) settle(now, now - dt * 1000);
     if (glide) {
-      const k = clamp01((now - glide.at) / glide.time);
-      const to = mix(glide.from, glide.to, travel(k));
+      const [to, done] = gliding(glide, now);
       window.scrollTo({ top: to, behavior: "instant" });
-      speed = (to - y) / Math.max(dt, 0.001);
-      y = to;
-      if (k >= 1) {
+      if (dt > 0) eye.speed = (to - eye.y) / dt;
+      eye.y = to;
+      if (done) {
         glide = null;
         quiet = now;
       }
-    } else {
-      if (!state.openId && !state.laptop) settle(now);
-      const target = window.scrollY;
-      if (calm) y = target;
-      else {
-        // a weight on a spring: no jerk when the wheel starts or stops
-        const w = 2 / 0.24;
-        const e = 1 / (1 + w * dt + 0.48 * w * w * dt * dt + 0.235 * w * w * w * dt * dt * dt);
-        const off = y - target;
-        const pull = (speed + w * off) * dt;
-        speed = (speed - w * pull) * e;
-        y = target + (off + pull) * e;
-        if (Math.abs(y - target) < 0.3 && Math.abs(speed) < 4) {
-          y = target;
-          speed = 0;
-        }
-      }
-    }
+    } else if (calm) eye.y = window.scrollY;
+    else follow(eye, window.scrollY, dt, H, marks, tops.index - H * 0.6);
+    let { y } = eye;
 
     /* where the scroll puts us */
     const back = y > tops.index;
     const track = back ? marks.back : marks.route;
     let at: Moment = calm ? track.rest(y) : track.at(y);
 
-    const close = state.laptop && !back && y < H * 0.5 ? 1 : 0;
+    // (the MacBook comes close only once nothing else is moving the camera)
+    const close = state.laptop && !back && y < H * 0.5 && !flying && !dipping ? 1 : 0;
     zoom = calm ? close : clamp01(zoom + (close ? dt / 1.0 : -dt / 0.85));
     if (zoom > 0) at = { ...at, ...mixPose(at, screenPose(layout, 0.96 - 60 / H, 38, 52), ease(zoom)) };
 
-    /* visiting a sign: glide there if it is near, or blink if it is far */
-    const wanted = state.openId ? stage?.signs.find((s) => s.id === state.openId) ?? null : null;
-    const poseOf = (s: Sign | null): Moment =>
-      s ? { ...signPose(layout, s.at, s, street, { w: parts.panel.offsetWidth, h: parts.panel.offsetHeight }), open: 1 } : at;
-    // a flight takes over from a visit without blinking
-    if (flying && wanted !== visiting) visiting = wanted;
-    if (stage && wanted !== visiting) {
-      const goal = poseOf(wanted);
+    /* a project: fly to its building and straight in; closed, back out into the street */
+    const doorOf = (s: Sign) => stage!.doors.find((d) => d?.id === s.id)!;
+    // (one without a sign, or without a wall for a door, has nowhere to fly: it just opens)
+    const wanted = state.openId ? stage?.signs.find((s) => s.id === state.openId && doorOf(s)) ?? null : null;
+    const stand = (s: Sign): Moment => ({ ...AT_REST, ...galleryPose(doorOf(s), layout, slot(s.id)), open: 1 });
+    // (from one project to the next, a step to where its picture is read)
+    const standing = (s: Sign): Moment => {
+      const d = doorOf(s);
+      const to = stand(s);
+      const t = { ...doorPoint(d, to), turn: to.turn - d.turn, tilt: to.tilt, fov: to.fov };
+      if (!spot || calm) spot = t;
+      const k = 1 - Math.exp(-dt * 6);
+      for (const f of ["x", "y", "z", "turn", "tilt", "fov"] as const) spot[f] += (t[f] - spot[f]) * k;
+      return { ...to, ...atDoor(d, spot.x, spot.y, spot.z, spot.turn, spot.tilt, spot.fov) };
+    };
+    if (!visiting || flying) spot = null;
+    const poseOf = (s: Sign | null): Moment => (s ? doorstep ?? standing(s) : at);
+    if (stage && wanted !== visiting && messy(now3) && !calm) {
+      // a project opened while up with the mug: back at the desk first
+      cut(() => {
+        flying = null;
+        now3 = { ...marks.route.at(0) };
+      });
+    } else if (stage && wanted !== visiting) {
       const here = now3 ?? at;
-      const far = Math.hypot(goal.x - here.x, goal.y - here.y, goal.up - here.up) > 130;
-      if (first || calm) {
+      if (first || calm || (wanted && visiting)) {
+        // from one project to the next you stay where you are: it is the same room, with other things in it
         visiting = wanted;
-      } else if (far) {
-        cutting = true;
-        if (veil >= 1) {
-          visiting = wanted;
-          trip = 1;
-          cutting = false;
+        flying = null;
+        trip = 1;
+        doorstep = null;
+        if (wanted) hang(wanted);
+        else settled = null;
+      } else if (wanted && roomy() && slot(wanted.id)?.id !== wanted.id && laying < 40) {
+        laying++; // its page is still being laid out, and says where its picture goes
+      } else if (wanted) {
+        laying = 0;
+        glide = null;
+        trip = 1;
+        const view = marks.route.at(marks.signs[projects.findIndex((p) => p.id === wanted.id)] ?? y);
+        flying = { path: into(here, view, doorOf(wanted), stand(wanted), stage.heightAt), at: now, kind: "into" };
+        visiting = wanted;
+        doorstep = null;
+        waited = 0;
+        hang(wanted);
+        // the MacBook is left behind
+        if (state.laptop) hooks.closeLaptop();
+      } else if (visiting) {
+        const d = doorOf(visiting);
+        // back out through its door into the street; turned back before getting there, just go back
+        trip = 1;
+        if (lastSip <= 0 || lastSip >= 4) sipSize = 0.2;
+        const there = doorPoint(d, here);
+        const reached = Math.abs(there.x) < 5 && there.z < 4 && there.y < 4;
+        flying = { path: reached ? outOf(here, d, at, stage.heightAt, coffee > 0.2) : flight(here, at, stage.heightAt, coffee > 0.2), at: now, kind: "out" };
+        visiting = null;
+        doorstep = null;
+        settled = null;
+      }
+    }
+    if (dipping) {
+      const t = (now - dipping.at) / 1000;
+      if (!dipping.done && (t >= 0.32 || calm)) {
+        dipping.done = true;
+        // (what was sounding there, a pour or footsteps, stops with the picture)
+        sounds.hush();
+        dipping.then();
+        heard = null; // and what jumps at the cut (the mug, the door) makes no sound of its own
+      }
+      dip = calm ? 0 : t < 0.32 ? ease(clamp01(t / 0.32)) : 1 - ease(clamp01((t - 0.4) / 0.5));
+      if (dipping.done && (t > 0.9 || calm)) {
+        dipping = null;
+        dip = 0;
+      }
+    }
+    // in and out of a building the page underneath stays where it is
+    const travelling = !!flying && (flying.kind === "into" || flying.kind === "out");
+    if (travelling !== root.classList.contains("travelling")) root.classList.toggle("travelling", travelling);
+    if (flying) {
+      const k = (now - flying.at) / (flying.path.seconds * 1000);
+      if (k >= 1) {
+        const { kind } = flying;
+        flying = null;
+        // the page moved on meanwhile: on from here to wherever it is now
+        const gap = now3 && kind !== "into" ? Math.hypot(at.x - now3.x, at.y - now3.y, at.up - now3.up) : 0;
+        if (stage && now3 && gap > 60) {
+          flying = { path: flight(now3, at, stage.heightAt, false), at: now, kind: "go" };
+          at = now3;
+        } else if (now3 && gap > 0.05) {
+          from = { ...now3 };
+          trip = 0;
         }
       } else {
-        from = { ...here };
-        trip = 0;
-        visiting = wanted;
-        cutting = false;
-      }
-    } else cutting = false;
-    if (flying) {
-      // a flight goes where it goes; a project opened on the way waits
-      const k = (now - flying.at) / (flying.path.seconds * 1000);
-      if (k >= 1) flying = null;
-      else {
         now3 = flying.path.at(calm ? 1 : k);
         at = now3;
       }
@@ -545,34 +805,134 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     // the desk takes over from its own still picture; anywhere else fades in from black
     if (stage && first && !visiting && y < H * 0.1) veil = 0;
     if (stage) first = false;
-    veil = !stage ? 1 : clamp01(veil + (cutting ? dt / 0.28 : -dt / 0.55));
+    veil = !stage ? 1 : clamp01(veil - dt / 0.55);
     if (!flying) at = poseOf(visiting);
     if (trip < 1 && from && !flying) {
       trip = clamp01(trip + dt / 1.25);
       const k = ease(trip);
-      at = { ...mixPose(from, at, k), open: mix(from.open, at.open, k) };
+      // (a hand holding something lets go of it, rather than playing its work backwards; and one that is
+      // to be holding something where the route is only reaches for it as you get there)
+      const to = at;
+      at = blendMoments(from, to, k);
+      for (const f of ["hand", "grab", "sip", "knob", "carafe", "take"] as const) {
+        const a = from[f] ?? 0;
+        const b = to[f] ?? 0;
+        if ((a <= 0 && b > 0) || (a >= 4 && b > 0 && b < 4)) at[f] = b * THREE.MathUtils.smoothstep(k, 0.6, 1);
+      }
     }
     now3 = at;
+    listen(at);
+    // the coffee: a third less with each sip, and up again as it is poured
+    const sipNow = at.sip ?? 0;
+    const pourNow = at.pour ?? 0;
+    if (lastSip < 2.1 && sipNow >= 2.1) coffee = Math.max(0, coffee - sipSize);
+    lastSip = sipNow;
+    if (pourNow > 0.3) coffee = Math.max(coffee, 0.92 * THREE.MathUtils.smoothstep(pourNow, 0.3, 0.95));
+    coffeeShown = pourNow > 0.3 || calm ? coffee : coffeeShown + (coffee - coffeeShown) * (1 - Math.exp(-dt * 2.5));
+
+    /* inside the building the project's page comes up as you get to the middle of the room */
+    // (a project without a sign of its own has nowhere to fly: it just opens)
+    if (stage && visiting) building = doorOf(visiting);
+    else if (stage && building && (flying?.kind !== "out" || Math.hypot(at.x - building.x, at.y - building.y) > 40)) building = null;
+    const within = building ? doorPoint(building, at) : null;
+    /** How far in behind that door, metres (a flight over the roofs is not, wherever it passes) */
+    const deep = within && Math.abs(within.x) < 6 && within.y < 5 ? Math.max(0, -within.z) : 0;
+    if (stage) {
+      const { gallery } = stage;
+      const id = building?.id ?? null;
+      if (gallery.visiting !== id) {
+        gallery.gate = 0;
+        gallery.visit(id);
+      }
+      // the room has not come yet: wait a moment before its door; if it never comes, the project opens out here
+      if (flying?.kind === "into" && within && within.z < 3.3 && Math.abs(within.x) < 2 && within.y < 3 && !gallery.loaded) {
+        waited += real;
+        flying.at += real * 1000;
+        if (waited > 6) {
+          doorstep = { ...at, gate: 0 };
+          flying = null;
+        }
+      }
+      gallery.gate = at.gate ?? 0;
+    }
+    const want =
+      state.openId && !wanted ? 1 : !visiting || !within ? 0 : flying?.kind === "into" ? THREE.MathUtils.smoothstep(deep, 2.6, -doorPoint(building!, stand(visiting)).z - 0.35) : 1;
+    if (Math.abs(want - cover) > 0.004 || (want !== cover && (want === 0 || want === 1))) {
+      cover = want;
+      root.style.setProperty("--inside", cover.toFixed(3));
+      root.classList.toggle("in-building", cover > 0.98);
+    }
+    // the picture on the wall is the page's own; and without the room the page stands on its own ground
+    // (asked every frame: opened straight from a link, the page is there before the room is)
+    const roomThere = !!stage?.gallery.loaded;
+    const wall = cover > 0.98 && roomThere && !!kept && roomy();
+    const ground = cover > 0 && !roomThere;
+    if (wall !== onWall) root.classList.toggle("on-the-wall", (onWall = wall));
+    if (ground !== onGround) root.classList.toggle("no-room", (onGround = ground));
+    // once in, the page underneath moves to this sign's place in the street, to come out there
+    if (visiting && cover > 0.98 && settled !== visiting) {
+      settled = visiting;
+      const to = marks.signs[projects.findIndex((p) => p.id === visiting!.id)];
+      glide = null;
+      if (to !== undefined && Math.abs(window.scrollY - to) > 2) {
+        lastY = to;
+        window.scrollTo({ top: to, behavior: "instant" });
+        y = eye.y = to;
+        eye.speed = 0;
+        quiet = now;
+      }
+      if (state.laptop) hooks.closeLaptop();
+    }
 
     /* the viewer's head */
     const k = 1 - Math.exp(-dt * 4);
     lean.x += (lean.tx - lean.x) * k;
     lean.y += (lean.ty - lean.y) * k;
     const indoors = inside(at);
-    const reach = calm ? 0 : indoors ? 0.05 * (1 - zoom * 0.92) * (back ? 0.2 : 1) : 1.1;
+    // (out in the open it leans over a metre; by the tower only as far as in the room, or a glance at the
+    // button would carry you sideways into the wall beside your window)
+    const away = indoors ? 0 : THREE.MathUtils.smoothstep(Math.hypot(at.x - HOME.x, at.y - HOME.y, at.up - HOME.up - 1.6), 4, 55);
+    const byDoor = deep > 0 ? 0 : within ? THREE.MathUtils.smoothstep(Math.hypot(within.x, within.y, within.z), 2.5, 16) : 1;
+    const reach = calm ? 0 : mix(0.05 * (1 - zoom * 0.92) * (back ? 0.2 : 1), 1.1, away * byDoor);
     const head = {
       x: lean.x * reach + (indoors && !calm ? Math.sin(seconds * 0.5) * 0.0015 * (1 - zoom) : 0),
       y: -lean.y * reach * 0.5 + (indoors && !calm ? Math.sin(seconds * 0.83) * 0.0012 * (1 - zoom) : 0),
     };
     aim(camera, at, head);
 
+    /* what it sounds like from here */
+    if (stage && light) {
+      const { wind, rain } = light.now.weather;
+      const gallery = deep > 0;
+      sounds.air({
+        eye: { x: camera.position.x, y: -camera.position.z, up: camera.position.y }, turn: at.turn,
+        indoors: indoors || gallery, window: gallery ? at.gate ?? 0 : at.open, wind, rain, cars: stage.traffic, dt: real,
+      });
+    }
+
     /* lights */
     lightUp(now, false);
+    if (now - told > 1000 && light) tell(light.now.weather.words);
     const wantLamp = lampOn ?? (light ? light.lamps > 0.45 : false) ? 1 : 0;
     lamp = calm ? wantLamp : clamp01(lamp + Math.sign(wantLamp - lamp) * Math.min(dt / 0.16, Math.abs(wantLamp - lamp)));
     puff = Math.max(0, puff - dt / 2.4);
     const shows = back ? "" : state.laptop === "desktop" ? "" : state.laptop ?? "";
     screen.lerp(wanted_.setRGB(...(SHINE[shows] ?? DARK)), calm ? 1 : 1 - Math.exp(-dt * 7));
+
+    /* the pages under the picture */
+    const shown = stage ? (1 - ease(veil)) * (1 - dip) : 0;
+    const { offsetWidth: sw, offsetHeight: sh } = parts.screen;
+    const inRoomNow = indoors && !inKitchen(at);
+    // (fading out towards the kitchen's doorway, where the room behind is left)
+    const doorway = inRoomNow ? 1 - THREE.MathUtils.smoothstep(roomPoint(at).z, 2.7, 3.35) : 0;
+    // (once the live picture has faded in over the still one)
+    if (stage && !opened) opened = now;
+    under = !!stage && !back && now - opened > 1200;
+    const holes: [Hole | null, Hole | null] = [
+      layUnder(parts.screen, sw, sh, inRoomNow && (!back || layout.portrait) ? displayCorners : null, shown * doorway, 0.0068),
+      layUnder(parts.note, 200, 200, inRoomNow && !back && zoom < 0.6 ? noteCorners : null, shown * doorway * (1 - clamp01(zoom * 1.7))),
+    ];
+    root.classList.toggle("see-through", holes.some(Boolean));
 
     const covered = back && y < tops.contact - H && !visiting && veil === 0;
     if (stage && !covered) {
@@ -585,18 +945,14 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       tune(real);
       if (resized) stage.resize(layout.w, layout.h, pixelRatio());
       resized = false;
-      stage.draw({ at, lean: head, lamp, puff, seconds, dt: calm ? 0 : dt, dim: 1 - ease(veil), close: ease(zoom), screen });
+      stage.draw({ at, lean: head, lamp, puff, seconds, dt: calm ? 0 : dt, dim: (1 - ease(veil)) * (1 - dip), close: ease(zoom), screen, coffee: coffeeShown, holes });
     }
 
     /* text laid over the picture */
-    const shown = stage ? 1 - ease(veil) : 0;
-    steady = zoom === 0 && !glide && !flying && Math.abs(speed) < 8 && trip >= 1;
+    steady = zoom === 0 && !glide && !flying && !dipping && Math.abs(eye.speed) < 8 && trip >= 1;
     atDesk = indoors && !back && !visiting && !flying && y < H * 0.06;
     // the way home is offered everywhere but at home
-    root.classList.toggle("away", !(atDesk || (indoors && !flying)));
-    const { offsetWidth: sw, offsetHeight: sh } = parts.screen;
-    lay(parts.screen, sw, sh, indoors && (!back || layout.portrait) ? points(displayCorners) : null, shown);
-    lay(parts.note, 200, 200, indoors && !back && zoom < 0.6 ? points(noteCorners) : null, shown * (1 - clamp01(zoom * 1.7)));
+    root.classList.toggle("away", !(atDesk || indoors));
     if (layout.portrait) {
       parts.contact.style.transform = "";
       parts.contact.style.visibility = back ? "visible" : "hidden";
@@ -693,7 +1049,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       lightUp(performance.now(), true);
       lamp = lampOn ?? light!.lamps > 0.45 ? 1 : 0;
       if (!moved) begin();
-      y = window.scrollY;
+      eye.y = window.scrollY;
       running = true;
       raf = requestAnimationFrame((t) => {
         last = t;
@@ -705,47 +1061,101 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     }
   })();
 
-  /** Out of the window to look at the city */
-  const toCity = () => glideTo(marks.vista, 4.2);
-  breakOff = () => {
-    if (!flying) return;
+  /** Out of the window to look at the city: up from the chair and open the window, then out */
+  const toCity = () => (stage ? flyTo(marks.vista) : glideTo(marks.vista, 4.2));
+  breakOff = (scrolled = false) => {
+    // going in or out of a building is not something a scroll wheel can stop halfway
+    if (!flying || (flying.kind !== "go" && flying.kind !== "act")) return;
+    // a sip or a trip to the kitchen goes on through a tap or a key: only the page itself moving stops it
+    if (flying.kind === "act" && !scrolled) return;
+    // nor is the middle of the window: in or out, it is gone through first, and the page followed from there
+    const to = (eye.y > tops.index ? marks.back : marks.route).at(window.scrollY);
+    if (flying.kind === "go" && inside(now3 ?? to) !== inside(to)) return;
+    // nor is a mug in your hand or a carafe mid-pour: back at the desk, the route takes over from there
+    if (messy(now3)) {
+      return cut(() => {
+        flying = null;
+        from = { ...marks.route.at(0) };
+        now3 = from;
+        trip = 0;
+      }, false);
+    }
     // the camera picks up the route from wherever the flight was
     from = { ...(now3 ?? flying.path.at(1)) };
     trip = 0;
     flying = null;
   };
+  /** Straight to a place along the page, and the page with it */
+  const flyTo = (target: number) => {
+    if (!stage || !now3 || still.matches) return window.scrollTo({ top: target, behavior: "instant" });
+    if (messy(now3)) {
+      return cut(() => {
+        flying = null;
+        now3 = { ...marks.route.at(0) };
+        flyTo(target);
+      });
+    }
+    const to = (target > tops.index ? marks.back : marks.route).at(target);
+    glide = null;
+    // already there
+    if (Math.hypot(to.x - now3.x, to.y - now3.y, to.up - now3.up) < 0.3) return window.scrollTo({ top: target, behavior: "instant" });
+    trip = 1; // a blend still on its way would take over again when the flight ends
+    if (lastSip <= 0 || lastSip >= 4) sipSize = 0.2; // (a sip already under way is the size it was)
+    flying = { path: flight(now3, to, stage.heightAt, coffee > 0.2), at: performance.now(), kind: "go" };
+    lastY = target;
+    window.scrollTo({ top: target, behavior: "instant" });
+    eye.y = target;
+    eye.speed = 0;
+    quiet = performance.now();
+  };
   const go = (id: SectionId) => {
     const target = id === "home" ? 0 : tops[id];
-    if (stage && !still.matches && now3) {
-      const back = target > tops.index;
-      const to = (back ? marks.back : marks.route).at(target);
-      glide = null;
-      // already there
-      if (Math.hypot(to.x - now3.x, to.y - now3.y, to.up - now3.up) < 0.3) return window.scrollTo({ top: target, behavior: "instant" });
-      flying = { path: flight(now3, to, stage.heightAt), at: performance.now() };
-      lastY = target;
-      window.scrollTo({ top: target, behavior: "instant" });
-      y = target;
-      speed = 0;
-      quiet = performance.now();
-      return;
-    }
+    if (stage && !still.matches && now3) return flyTo(target);
     const far = Math.abs(tops[id] - window.scrollY) / layout.h;
     const near = id === "about" && window.scrollY < layout.h * 0.4;
-    glideTo(id === "home" ? 0 : tops[id], near ? 4.6 : Math.min(5.2, 1.4 + far * 0.55));
+    glideTo(target, near ? 4.6 : Math.min(5.2, 1.4 + far * 0.55));
+  };
+
+  const toLaptop = (): void => {
+    if (messy(now3) && !still.matches) {
+      return cut(() => {
+        flying = null;
+        now3 = { ...marks.route.at(0) };
+        toLaptop();
+      });
+    }
+    // the camera is at the MacBook already: it only has to come a little closer
+    const here = now3;
+    glide = null;
+    flying = null;
+    zoom = 1;
+    lastY = 0;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    eye.y = 0;
+    eye.speed = 0;
+    quiet = performance.now();
+    if (here && !still.matches) {
+      from = { ...here };
+      trip = 0;
+    }
   };
 
   return {
     go,
     outside: toCity,
+    toLaptop,
     showSign(id, gently) {
       const to = marks.signs[projects.findIndex((p) => p.id === id)];
       if (to === undefined) return;
       if (gently) glideTo(to, Math.min(4, 1 + (Math.abs(to - window.scrollY) / layout.h) * 0.5));
       else window.scrollTo({ top: to, behavior: "instant" });
     },
+    sound(on) {
+      sounds.on = on;
+    },
     stop() {
       stopped = true;
+      sounds.stop();
       outside.stop();
       clearTimeout(printing);
       history.scrollRestoration = restoration;
@@ -761,8 +1171,10 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       window.removeEventListener("pointermove", onMove);
       document.removeEventListener("click", onClick);
       document.removeEventListener("visibilitychange", visibility);
+      for (const [el, f] of seekers) el?.removeEventListener("focusin", f);
       canvas.removeEventListener("webglcontextlost", lost);
-      root.classList.remove("can-click", "portrait", "on-street", "keys");
+      root.classList.remove("see-through", "can-click", "portrait", "on-street", "keys", "travelling", "in-building", "on-the-wall", "no-room");
+      root.style.removeProperty("--inside");
       // give the texts back to the ordinary page
       for (const el of [parts.screen, parts.note, parts.contact, ...BOARDS.map((id) => parts.boards[id]), ...Array.from(parts.signs.values())])
         el?.removeAttribute("style");

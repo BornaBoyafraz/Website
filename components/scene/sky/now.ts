@@ -2,8 +2,13 @@
  * What it is like outside the visitor's own window: their time of day, where
  * the sun and moon stand for them, the season, and the weather.
  *
+ * Where they are comes from the browser, if they let it say (the precise
+ * place never leaves the page: the weather is asked for a place rounded to
+ * about 10 km). Until then, or if they say no, the host's guess from their
+ * address stands in.
+ *
  * For trying things out, the address takes ?at=15:30 (or a full date),
- * ?sky=rain and ?tz=Asia/Shanghai.
+ * ?sky=rain, ?tz=Asia/Shanghai and ?place=43.65,-79.38.
  */
 
 export type Place = { lat: number; lon: number };
@@ -153,7 +158,15 @@ function clockIn(zone: string | undefined, at: Date) {
   return get("hour") + get("minute") / 60 + get("second") / 3600;
 }
 
-export type Watch = { now(): Now; stop(): void };
+export type Watch = {
+  now(): Now;
+  /** Just the clock, cheaply, to the second */
+  hours(): number;
+  stop(): void;
+};
+
+const KEPT = "visitor-place";
+const round = (v: number, step: number) => Math.round(v / step) * step;
 
 /** Follow the time and the weather. `changed` is called when the weather arrives or turns. */
 export function watch(changed: () => void): Watch {
@@ -175,23 +188,67 @@ export function watch(changed: () => void): Watch {
     } else if (!Number.isNaN(Date.parse(asked))) shift = Date.parse(asked) - now.getTime();
   }
 
-  // until the answer comes: a place on the right meridian, under a few clouds
+  // until the answer comes: where they were last time, or a place on the right meridian, under a few clouds
   let place: Place = { lat: 42, lon: -new Date().getTimezoneOffset() / 4 };
+  /** The browser's own word for where they are, better than any guess; `known` also counts its word from last time */
+  let found = false;
+  let known = false;
+  const given = query.get("place")?.split(",").map(Number);
+  if (given?.length === 2 && given.every(Number.isFinite)) {
+    place = { lat: given[0], lon: given[1] };
+    found = known = true;
+  } else {
+    try {
+      const kept = JSON.parse(localStorage.getItem(KEPT) ?? "null") as (Place & { at: number }) | null;
+      if (kept && Date.now() - kept.at < 30 * 86400000) {
+        place = { lat: kept.lat, lon: kept.lon };
+        known = true;
+      }
+    } catch {
+      // nothing kept
+    }
+  }
   let weather = read(sample ?? { weather_code: 2, cloud_cover: 35 });
   let over = false;
+  let questions = 0;
   const ask = async () => {
+    // only the latest question's answer counts
+    const mine = ++questions;
     try {
-      const reply = await fetch(`/api/weather?tz=${encodeURIComponent(zone)}`);
-      if (!reply.ok || over) return;
+      const near = known ? `&lat=${round(place.lat, 0.1).toFixed(1)}&lon=${round(place.lon, 0.1).toFixed(1)}` : "";
+      const reply = await fetch(`/api/weather?tz=${encodeURIComponent(zone)}${near}`);
+      if (!reply.ok || over || mine !== questions) return;
       const body = (await reply.json()) as { place: Place | null; weather: Report | null };
-      if (over) return;
-      if (body.place) place = body.place;
+      if (over || mine !== questions) return;
+      // the host's guess only stands until the browser has said
+      if (body.place && !known) place = body.place;
       if (body.weather && !sample) weather = read(body.weather);
       changed();
     } catch {
       // the sky stays as it is
     }
   };
+  // first ask the browser where they are; the guess from their address meanwhile
+  const locate = () => {
+    if (found || !("geolocation" in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        if (over) return;
+        place = { lat: p.coords.latitude, lon: p.coords.longitude };
+        found = known = true;
+        try {
+          localStorage.setItem(KEPT, JSON.stringify({ lat: round(place.lat, 0.01), lon: round(place.lon, 0.01), at: Date.now() }));
+        } catch {
+          // private browsing
+        }
+        changed();
+        ask();
+      },
+      () => undefined, // they said no, or it could not tell: the guess stays
+      { enableHighAccuracy: false, maximumAge: 30 * 60 * 1000, timeout: 20000 }
+    );
+  };
+  locate();
   ask();
   const timer = setInterval(() => !document.hidden && ask(), 15 * 60 * 1000);
 
@@ -200,6 +257,7 @@ export function watch(changed: () => void): Watch {
       const at = new Date(Date.now() + shift);
       return { hours: clockIn(zone, at), ...heavens(at, place), ...season(at, place.lat), weather };
     },
+    hours: () => clockIn(zone, new Date(Date.now() + shift)),
     stop() {
       over = true;
       clearInterval(timer);

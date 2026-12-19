@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { AIR, SHEEN, type AirUniforms } from "./air";
+import { doorAt } from "./doors";
 import { CONDO, MASONRY, type Look } from "./facade";
 
 /** What sticks out of the walls: balconies with their railings, cornices, and awnings over the shops. */
@@ -65,6 +66,9 @@ export function createLedges(walls: Wall[], air: AirUniforms, small: boolean) {
         for (let k = 0; k < n; k++) {
           const h = steady(i * 7.7 + k * 3.3);
           if (h > 0.34) continue;
+          // none over a project's own door
+          const [mx, my] = at(((k + 0.5) * len) / n);
+          if (doorAt(mx, my, len / n / 2 + 1.6)) continue;
           const hue = [[0.22, 0.03, 0.035], [0.035, 0.10, 0.07], [0.04, 0.06, 0.14], [0.05, 0.05, 0.055], [0.42, 0.33, 0.20]][Math.floor(h * 14.7) % 5];
           add(solid, at((k * len) / n + 0.45), at(((k + 1) * len) / n - 0.45), 2.62, 0.78, 1.25, AWNING, hue, h);
         }

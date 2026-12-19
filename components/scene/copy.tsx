@@ -49,18 +49,35 @@ export function SkillsList() {
   );
 }
 
-export function LatestText({ project, titleId }: { project: CityProject; titleId?: string }) {
+/** Marks a link that opens in a new tab, for the eye and for screen readers. */
+export function OutLink() {
   return (
     <>
-      <p className="latest-kicker">
-        Latest work{project.dateLabel ? `, ${project.dateLabel}` : ""}
-      </p>
+      <svg className="out-mark" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M3 9 9 3M4 3h5v5" fill="none" stroke="currentColor" strokeWidth="2" />
+      </svg>
+      <span className="sr-only"> (opens in a new tab)</span>
+    </>
+  );
+}
+
+/** inWindow: on the MacBook the window's title already says "Latest work" */
+export function LatestText({ project, titleId, inWindow }: { project: CityProject; titleId?: string; inWindow?: boolean }) {
+  return (
+    <>
+      {(!inWindow || project.dateLabel) && (
+        <p className="latest-kicker">
+          {inWindow ? project.dateLabel : "Latest work"}
+          {!inWindow && project.dateLabel && <span className="latest-when">, {project.dateLabel}</span>}
+        </p>
+      )}
       <h2 id={titleId}>{project.title}</h2>
       <p className="latest-text">{project.description}</p>
       <div className="latest-links">
         {[...project.links].reverse().map((link) => (
           <a key={link.href} href={link.href} target="_blank" rel="noopener noreferrer">
             {link.label}
+            <OutLink />
           </a>
         ))}
       </div>
@@ -138,7 +155,8 @@ export function ProjectRows({
         .filter((p) => matches(p, filter))
         .map((p) => (
           <li key={p.id}>
-            <i style={{ background: p.color }} />
+            {/* the lit window glows in its sign's colour */}
+            <i style={{ color: p.color }} />
             <a
               className="index-title"
               href={`#project-${p.id}`}
@@ -149,8 +167,11 @@ export function ProjectRows({
             >
               {p.title}
             </a>
-            <span className="index-type">{p.categories.join(", ")}</span>
-            <span className="index-date">{p.dateLabel}</span>
+            {/* one line on a phone, two columns on a wider screen */}
+            <span className="index-meta">
+              <span className="index-type">{p.categories.join(", ")}</span>
+              <span className="index-date">{p.dateLabel}</span>
+            </span>
           </li>
         ))}
     </ul>

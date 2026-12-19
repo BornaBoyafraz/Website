@@ -143,10 +143,24 @@ export function shopSigns(fonts: string[]) {
 
 /* ------------------------------------------------------------- the shader */
 
+/**
+ * A visit to a project goes through the wall of its building (see gallery.ts). What is in the way is
+ * left out: the wall where the doorway is, and whatever the city's map has standing where the room is,
+ * as far as it would be seen through that doorway. Everywhere else the building stays as it is.
+ */
+export const HOLE = /* glsl */ `
+  uniform vec4 uWayIn;
+  bool inTheWay(vec3 p) {
+    vec2 a = p.xz - uWayIn.xy, side = vec2(-uWayIn.w, uWayIn.z); float deep = dot(a, uWayIn.zw); if (deep < -.03 || deep > 12.8 || p.y > 4.4 || abs(dot(a, side)) > 4.7) return false;
+    // where the eye's line to it crosses the wall
+    vec2 e = cameraPosition.xz - uWayIn.xy; float from = dot(e, uWayIn.zw); vec3 h = mix(vec3(e, cameraPosition.y), vec3(a, p.y), from / (from - deep - 1e-4)); return abs(dot(h.xy, side)) < .96 && h.z < 2.47;
+  }
+`;
+
 export const FACADE = /* glsl */ `
-  ${AIR} ${MIRROR}
+  ${AIR} ${MIRROR} ${HOLE}
   precision highp sampler2DArray;
-  uniform sampler2DArray uSurface; uniform sampler2D uPieces, uShops;
+  uniform sampler2DArray uSurface; uniform sampler2D uPieces, uShops; uniform vec2 uDoors[32];
   in vec3 vW; in vec2 vQ; flat in vec3 vN; flat in vec4 vWall; flat in float vId; flat in float vBays;
   out vec4 color;
 
@@ -186,6 +200,7 @@ export const FACADE = /* glsl */ `
   }
 
   void main() {
+    if (inTheWay(vW)) discard;
     vec3 view = normalize(vW - cameraPosition); bool inner = dot(vN, view) > 0.; vec3 n = inner ? -vN : vN, t = vec3(vN.z, 0., -vN.x); float far = distance(vW, cameraPosition);
     vec2 px = max(fwidth(vQ), vec2(1e-4)); float seen = skySeen(vW + n * 6.);
     vec3 d = vec3(dot(view, t), view.y, -dot(view, n)), s = vec3(dot(uSun, t), uSun.y, dot(uSun, n)); // both in the wall's own axes
@@ -298,6 +313,7 @@ export const FACADE = /* glsl */ `
         if (!tall) {
           float plank = box(x, .22, shopW - .22, px.x) * box(vQ.y, 3.34, 4.22, px.y) * step(.12, h); vec3 hue = .5 + .5 * cos(6.283 * (hash1(h * 3.7) + vec3(0., .33, .67))); hue = mix(vec3(dot(hue, vec3(.33))), hue, .62);
           vec3 ground = h < .45 ? vec3(.025, .027, .03) : h < .62 ? vec3(.55, .53, .48) : hue * hue * .34; vec3 ink = h > .45 && h < .62 ? vec3(.05) : mix(vec3(.9), hue, step(.8, hash1(h * 8.)));
+          vec2 mid = vW.xz - t.xz * (f.x - shopW * .5); for (int i = 0; i < 32; i++) if (distance(uDoors[i], mid) < shopW * .5 + 1.9) plank = 0.; // the shop with a project's door
           float word = floor(hash1(h * 61.) * 32.); vec2 at = vec2((x - shopW * .5) / 2.5 + .5, (vQ.y - 3.78) / .88 * .70 + .5); float ink_ = 0.;
           if (at.x > 0. && at.x < 1. && at.y > 0. && at.y < 1.) ink_ = texture(uShops, vec2((mod(word, 4.) + at.x) / 4., 1. - (floor(word / 4.) + 1. - at.y) / 8.)).r;
           vec3 board = mix(ground, ink, ink_) * boardLight; float lightbox = step(.5, hash1(h * 19.)); board += uLamps * mix(ink * ink_ * 1.5, mix(ground * 1.1, ink * 1.3, ink_), lightbox * step(.45, h)) * .9; board *= .75 + .25 * smoothstep(3.30, 3.42, vQ.y);

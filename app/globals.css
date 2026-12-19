@@ -87,6 +87,28 @@ button {
   outline: none;
 }
 
+/* tungsten disappears on the light surfaces: ink there instead (still none for the mouse, above) */
+.window-bar :focus-visible,
+:is(.board-about, .window:not(.window-skills, .window-latest, .window-projects)) :focus-visible {
+  outline-color: var(--ink);
+}
+
+/* the two yellow controls get an ink ring drawn inside them */
+:is(.note, .home-button):focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: -7px;
+}
+
+/* the note is drawn smaller than it is laid out */
+.note:focus-visible {
+  outline-width: 4px;
+}
+
+/* a section takes the focus only so the next Tab goes on from there */
+section[tabindex="-1"]:focus {
+  outline: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -141,9 +163,39 @@ button {
   opacity: 1;
 }
 
+/* At the desk the picture has holes in it where the MacBook's display and the note are (see film.ts): those two
+   lie underneath it, so that a mug or a hand can pass in front of them, and the picture lets every click through. */
+html.see-through .stage {
+  z-index: 1;
+  background: none;
+  pointer-events: none;
+}
+
+html.see-through :is(.screen, .note) {
+  z-index: 0;
+}
+
+/* they are part of the picture, and stay in it when you leave the desk for a project */
+html.see-through.live.travelling.panel-open main {
+  opacity: 1;
+}
+
+/* a tap on the picture lands here instead (an iPhone only reports taps on something that can take them) */
+html.see-through .scene-home {
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
 main {
   position: relative;
   pointer-events: none;
+  transition: opacity 0.25s ease-out;
+}
+
+/* flying into a project: the trip itself fills the screen (it comes back as the project closes) */
+.live.travelling.panel-open main {
+  opacity: 0;
+  transition-timing-function: ease-in;
 }
 
 main :is(a, button, .board, .screen, .contact-text) {
@@ -189,10 +241,49 @@ main :is(a, button, .board, .screen, .contact-text) {
   font-weight: 800;
 }
 
+.bar-name:hover {
+  color: var(--tungsten);
+}
+
+.bar nav a,
+.bar-name,
+.bar-sound {
+  transition:
+    color 0.15s ease-out,
+    background-color 0.15s ease-out;
+}
+
 .bar-clock {
   min-width: 5.2em;
   color: #a9b1cc;
   font-variant-numeric: tabular-nums;
+}
+
+.bar-sound {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -8px;
+  border-radius: 50%;
+  color: #a9b1cc;
+}
+
+/* its place is kept while the city loads */
+.bar-sound:disabled {
+  visibility: hidden;
+}
+
+html.flat .bar-sound {
+  display: none;
+}
+
+.bar-sound:hover {
+  color: #fff;
+}
+
+.bar-sound svg {
+  width: 20px;
 }
 
 .bar nav {
@@ -202,7 +293,15 @@ main :is(a, button, .board, .screen, .contact-text) {
 }
 
 .bar nav a {
+  position: relative;
   padding: 8px 10px;
+}
+
+/* a finger gets the bar's full height, the look stays the same */
+.bar nav a::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 
 .bar nav a:hover {
@@ -216,58 +315,95 @@ main :is(a, button, .board, .screen, .contact-text) {
 
 /* -------------------------------------------------------------- way home */
 
+/* the same block as the bar's lit tab; it moves and fades on the compositor, in step with the filter bar */
 .home-button {
+  --lift: 0px;
   position: fixed;
   z-index: 21;
   left: 22px;
   bottom: 22px;
-  display: none;
+  display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 11px 18px 11px 14px;
-  border-radius: 999px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 12px 16px 12px 14px;
   background: var(--tungsten);
   color: var(--ink);
   font-size: 17px;
   font-weight: 800;
   line-height: 1;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(calc(var(--lift) + 8px));
   transition:
-    transform 0.2s,
-    bottom 0.35s cubic-bezier(0.3, 0, 0.2, 1);
+    opacity 0.2s ease-in,
+    transform 0.35s cubic-bezier(0.3, 0, 0.2, 1),
+    visibility 0s 0.2s;
+}
+
+html:not(.live) .home-button {
+  display: none;
 }
 
 .home-button svg {
+  flex: none;
   width: 20px;
 }
 
-.home-button:hover {
-  transform: translateY(-2px);
+.live.ready.away .home-button {
+  visibility: visible;
+  opacity: 1;
+  transform: translateY(var(--lift));
+  transition:
+    opacity 0.25s ease-out,
+    transform 0.35s cubic-bezier(0.3, 0, 0.2, 1),
+    visibility 0s;
 }
 
-.live.ready.away .home-button {
-  display: flex;
+.live.ready.away .home-button:hover {
+  transform: translateY(calc(var(--lift) - 2px));
 }
 
 /* above the bar of filters on the street */
 .live.on-street .home-button {
-  bottom: 100px;
+  --lift: -78px;
 }
 
-.live.panel-open .home-button {
-  display: none;
+.live.ready.away.panel-open .home-button {
+  visibility: hidden;
+  opacity: 0;
 }
 
 /* ---------------------------------------------------------------- laptop */
 
+/* browsers draw what is bent in perspective at its own size and stretch the result, so up close, where it fills
+   the window, the display is laid out larger to stay sharp: at the site's own size (WIDE in Site.tsx) */
 .screen {
+  --w: 840px;
+  --h: 543px;
+  --sharp: 1;
   position: relative;
-  width: 840px;
-  height: 543px;
+  width: calc(var(--w) * var(--sharp));
+  height: calc(var(--h) * var(--sharp));
   overflow: hidden;
-  border-radius: 12px 12px 0 0;
+  border-radius: calc(12px * var(--sharp)) calc(12px * var(--sharp)) 0 0;
   background: #191512;
   color: #fff;
+}
+
+.live:not(.portrait) .screen[data-near="1"] {
+  --sharp: calc(1360 / 840);
+}
+
+.live .screen-in {
+  position: relative;
+  width: var(--w);
+  height: var(--h);
+  transform: scale(var(--sharp));
+  transform-origin: 0 0;
 }
 
 .wallpaper {
@@ -277,6 +413,56 @@ main :is(a, button, .board, .screen, .contact-text) {
   height: calc(100% - 30px);
   object-fit: cover;
   object-position: top;
+  transition: filter 0.2s ease-out;
+}
+
+/* the website on the display: its picture, and over it the page itself once it is there (Site.tsx sizes it) */
+.site {
+  position: absolute;
+  inset: 30px 0 0;
+  overflow: hidden;
+  background: #17140f;
+  transition: filter 0.2s ease-out;
+}
+
+.site .wallpaper {
+  inset: 0;
+  height: 100%;
+}
+
+.site iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  transform-origin: 0 0;
+  opacity: 0;
+  transition: opacity 0.6s ease-out;
+}
+
+.site[data-there="1"] iframe {
+  opacity: 1;
+}
+
+/* from the desk the site can be scrolled, and a click brings the laptop close */
+.site-glass {
+  position: absolute;
+  inset: 30px 0 0;
+  width: 100%;
+}
+
+.site-glass:focus-visible {
+  outline-offset: -6px;
+}
+
+html:not(.live) :is(.site, .site-glass) {
+  display: none;
+}
+
+/* with a window open the site behind steps back, so none of its buttons peek out half cut */
+.screen[data-open="1"] .site,
+.contact-text .wallpaper {
+  filter: brightness(0.45) saturate(0.6) blur(2px);
 }
 
 html:not(.live) .wallpaper {
@@ -325,6 +511,10 @@ html:not(.live) .wallpaper {
   text-underline-offset: 4px;
 }
 
+.screen-bar button:hover {
+  text-decoration-thickness: 3px;
+}
+
 .screen h1 {
   margin: 38px 44px 0;
   font-family: var(--font-sign), Impact, sans-serif;
@@ -354,32 +544,55 @@ html:not(.live) .wallpaper {
   opacity: 0;
 }
 
-/* the folders sit in a dock along the bottom of the screen */
+/* the folders sit in a dock along the bottom of the screen, small enough to leave the first page of the site alone */
 .files {
   position: absolute;
-  bottom: 14px;
+  z-index: 1;
+  bottom: 6px;
   left: 50%;
   display: grid;
-  grid-template-columns: repeat(5, 104px);
-  padding: 8px 10px 6px;
+  grid-template-columns: repeat(5, 82px);
+  padding: 3px 6px 2px;
   border: 1px solid rgb(255 255 255 / 0.16);
-  border-radius: 18px;
-  background: rgb(36 30 27 / 0.62);
+  border-radius: 15px;
+  background: rgb(36 30 27 / 0.72);
   backdrop-filter: blur(14px) saturate(1.3);
-  box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
   transform: translateX(-50%);
+}
+
+/* and it slides away from whoever reads on: back at the top, on the way up, at the bottom edge, or for the keyboard */
+.live .screen .files {
+  transition:
+    transform 0.38s cubic-bezier(0.3, 0, 0.2, 1),
+    opacity 0.16s;
+}
+
+.live .screen[data-dock="0"] .files {
+  transform: translate(-50%, calc(100% + 14px));
+}
+
+.live.keys .screen .files:focus-within {
+  transform: translateX(-50%);
+}
+
+@media (hover: hover) {
+  .live .screen .files:hover {
+    transform: translateX(-50%);
+  }
 }
 
 .files button {
   display: grid;
   justify-items: center;
-  gap: 6px;
+  gap: 3px;
   width: 100%;
-  padding: 6px 2px;
+  padding: 3px 0 1px;
   border-radius: 10px;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1.05;
+  white-space: nowrap;
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
 }
 
@@ -388,7 +601,7 @@ html:not(.live) .wallpaper {
 }
 
 .files svg {
-  width: 62px;
+  width: 38px;
 }
 
 .window {
@@ -400,15 +613,19 @@ html:not(.live) .wallpaper {
   overflow: hidden;
   background: var(--paper);
   color: var(--ink);
-  box-shadow: 0 22px 60px rgb(0 0 0 / 0.55);
+  /* a hairline edge, so a dark window doesn't melt into the dark picture */
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.12),
+    0 22px 60px rgb(0 0 0 / 0.55);
   transform-origin: var(--from) 110%;
-  animation: window-in 0.34s cubic-bezier(0.2, 0.9, 0.3, 1) 0.12s backwards;
+  animation: window-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1) 0.06s backwards;
 }
 
-/* these two have less to say */
+/* these two have less to say: a real window, about 70 characters to a line, not a full-width sheet */
 .window:is(.window-latest, .window-contact) {
+  width: min(620px, calc(100% - 80px));
   height: fit-content;
-  margin-block: auto;
+  margin: auto;
 }
 
 .window.closing {
@@ -450,6 +667,23 @@ html:not(.live) .wallpaper {
   inset: -8px;
 }
 
+/* the close dot shows its x, the way a Mac's does */
+.window-bar button::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  background:
+    linear-gradient(45deg, transparent 42%, #6b0d0a 42% 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, #6b0d0a 42% 58%, transparent 58%);
+  opacity: 0;
+  transition: opacity 0.15s ease-out;
+}
+
+.window-bar:hover button::before,
+.keys .window-bar button:focus-visible::before {
+  opacity: 1;
+}
+
 .window-bar i:nth-of-type(1) {
   background: #febc2e;
 }
@@ -481,6 +715,11 @@ html:not(.live) .wallpaper {
 
 .window p + p {
   margin-top: 12px;
+}
+
+/* the same measure as the Latest board */
+.window-body p {
+  max-width: 68ch;
 }
 
 .window-about .window-body {
@@ -546,6 +785,23 @@ html:not(.live) .wallpaper {
   color: #fff;
 }
 
+/* the filters stay put while the list scrolls under them, and the list fades out at the bottom edge */
+.window-projects .window-body {
+  padding-block: 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
+}
+
+.window-projects .filters {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-inline: -30px;
+  padding: 22px 30px 12px;
+  background: var(--ink);
+  box-shadow: 0 10px 14px -10px rgb(0 0 0 / 0.6);
+}
+
 .window-projects .filters button {
   min-height: 32px;
   padding: 2px 10px;
@@ -553,7 +809,8 @@ html:not(.live) .wallpaper {
 }
 
 .window-projects .index-list {
-  margin-top: 12px;
+  margin-top: 0;
+  padding-bottom: 40px;
 }
 
 .window-projects .index-list li {
@@ -588,6 +845,53 @@ html:not(.live) .wallpaper {
   margin-top: 12px;
 }
 
+/* on a phone the site has the whole screen; it comes as the camera reaches the MacBook */
+.site-sheet {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: #17140f;
+  color: #fff;
+  animation: sheet-in 0.4s ease-out 0.6s backwards;
+}
+
+.site-sheet[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.site-sheet::backdrop {
+  background: transparent;
+}
+
+.site-sheet .screen-bar {
+  height: auto;
+  padding-top: env(safe-area-inset-top);
+}
+
+.site-sheet .screen-bar button {
+  min-height: 46px;
+}
+
+.site-sheet iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 /* ------------------------------------------------------------------ note */
 
 .note {
@@ -604,6 +908,26 @@ html:not(.live) .wallpaper {
 
 html:not(.live) .note {
   display: none;
+}
+
+/* while the city loads the note only says so, and its dots show that something is happening */
+.note[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.note .dots::after {
+  content: "...";
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  vertical-align: bottom;
+  animation: dots 1.4s steps(4, end) infinite;
+}
+
+@keyframes dots {
+  to {
+    width: 1.1em;
+  }
 }
 
 .by-hand {
@@ -625,12 +949,15 @@ html:not(.live) .note {
   z-index: 12;
   top: 0;
   left: 0;
-  padding: 8px 12px 6px;
+  padding: 7px 10px 5px;
   background: var(--ink);
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.1;
+  white-space: nowrap;
   opacity: 0;
   pointer-events: none;
+  transition: opacity 0.15s ease-out;
 }
 
 .tip[data-on="1"] {
@@ -713,10 +1040,14 @@ html:not(.live) .note {
 
 .skills p {
   color: #e6e9f2;
-  line-height: 1.3;
+  line-height: 1.45;
 }
 
 .board-latest {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: clamp(24px, 3vw, 48px);
   width: clamp(540px, 60vw, 1020px);
   padding: clamp(22px, 3vw, 44px);
   background:
@@ -726,6 +1057,30 @@ html:not(.live) .note {
 
 .latest-kicker {
   font-weight: 700;
+}
+
+/* the facts beside the words say when; on a phone they give way, and the date goes back beside "Latest work" */
+.board-latest .latest-when {
+  display: none;
+}
+
+.latest-facts {
+  display: grid;
+  gap: 14px;
+  min-width: 150px;
+  padding-left: clamp(18px, 2vw, 30px);
+  border-left: 2px solid color-mix(in srgb, var(--sign), transparent 60%);
+  line-height: 1.25;
+}
+
+.latest-facts dt {
+  color: #b5bdd6;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.latest-facts dd {
+  font-weight: 800;
 }
 
 .board-latest h2 {
@@ -740,8 +1095,7 @@ html:not(.live) .note {
   max-width: 62ch;
 }
 
-.latest-links,
-.panel-links {
+.latest-links {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -749,17 +1103,42 @@ html:not(.live) .note {
 }
 
 .latest-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   padding: 12px 18px;
-  border: 2px solid var(--sign);
-  font-weight: 700;
-  line-height: 1.1;
+  border: 2px solid;
+  font-weight: 800;
+  line-height: 1.15;
   text-decoration: none;
 }
 
-.latest-links a:first-child,
-.latest-links a:hover {
+/* it opens in a new tab */
+.out-mark {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.latest-links a {
+  border-color: var(--sign);
+  transition:
+    background-color 0.18s ease-out,
+    box-shadow 0.18s ease-out;
+}
+
+.latest-links a:first-child {
   background: var(--sign);
   color: var(--ink);
+}
+
+/* the main one glows like its sign; the other takes the tint the filters use */
+.latest-links a:first-child:hover {
+  box-shadow: 0 0 26px color-mix(in srgb, var(--sign), transparent 35%);
+}
+
+.latest-links a:not(:first-child):hover {
+  background: color-mix(in srgb, var(--sign), transparent 82%);
 }
 
 /* -------------------------------------------------------------- projects */
@@ -812,6 +1191,37 @@ html:not(.live) .signs {
   font-size: 26px;
 }
 
+/* the street is long: the full list, one step away */
+.hoarding-more {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0 4px;
+  color: #b5bdd6;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.18s ease-out;
+}
+
+.hoarding-more:hover {
+  color: #fff;
+}
+
+.hoarding-more svg {
+  width: 18px;
+}
+
+/* where the filters need the whole bar to stay on one line (the list is still below the street) */
+@media (max-width: 1000px) {
+  .hoarding-more {
+    display: none;
+  }
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -831,6 +1241,9 @@ html:not(.live) .signs {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+  transition:
+    background-color 0.18s ease-out,
+    color 0.18s ease-out;
 }
 
 .filters button:hover {
@@ -842,31 +1255,46 @@ html:not(.live) .signs {
   color: var(--ink);
 }
 
-.filters span {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.8;
+/* a ring that isn't the same colour as the border it goes round */
+.filters button:focus-visible {
+  outline-color: #fff;
 }
 
+.filters button:not([style]):focus-visible {
+  outline-color: var(--tungsten);
+}
+
+/* the count stays quieter by its weight, at full contrast */
+.filters span {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* centred by its margins, not a translate, so a long title can use the width; clear of the Home button at the side */
 .caption {
   position: fixed;
   z-index: 12;
-  left: 50%;
+  left: 16px;
+  right: 16px;
   bottom: 94px;
-  max-width: calc(100vw - 32px);
+  width: fit-content;
+  max-width: min(720px, calc(100vw - 300px));
+  margin-inline: auto;
   padding: 12px 18px 10px;
   color: var(--ink);
   line-height: 1.25;
-  transform: translate(-50%, 8px);
+  text-wrap: balance;
+  transform: translateY(8px);
   opacity: 0;
   transition:
-    opacity 0.14s,
-    transform 0.14s;
+    opacity 0.15s ease-out,
+    transform 0.15s ease-out;
   pointer-events: none;
 }
 
 .caption[data-on="1"] {
   opacity: 1;
-  transform: translate(-50%, 0);
+  transform: none;
 }
 
 .caption b {
@@ -905,19 +1333,49 @@ html:not(.live) .signs {
 
 .index-list li {
   position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 250px) 190px;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 300px) 180px;
   align-items: center;
   gap: 4px 22px;
   min-height: 62px;
   padding: 12px 0;
 }
 
-/* a lit window for every project, in the colour of its sign */
+/* the type and the date are two columns here, one line on a phone */
+.index-meta {
+  display: contents;
+}
+
+/* a lit window for every project, in the colour of its sign (its colour is set on it) */
 .index-list i {
   width: 18px;
   height: 26px;
+  background: currentColor;
   box-shadow: 0 0 22px -2px currentColor;
+  transition: box-shadow 0.18s ease-out;
+}
+
+/* the whole row lights up under the pointer, and its window switches on brighter */
+.index-list li::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -18px;
+  background: rgb(255 255 255 / 0.045);
+  opacity: 0;
+  transition: opacity 0.18s ease-out;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .index-list li:hover::before {
+    opacity: 1;
+  }
+
+  .index-list li:hover i {
+    box-shadow: 0 0 30px 2px currentColor;
+  }
 }
 
 .index-title {
@@ -959,24 +1417,73 @@ html:not(.live) .signs {
   height: 100svh;
 }
 
+/* the contact page is the MacBook's own screen: its bar, its picture, its dock, and a window */
 .contact-text {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 14px;
+  position: relative;
   width: 840px;
   height: 543px;
-  padding: 24px 60px;
+  overflow: hidden;
   border-radius: 12px 12px 0 0;
-  background: var(--maroon);
-  font-size: 18px;
-  line-height: 1.45;
+  background: #191512;
+  color: #fff;
 }
 
-.contact-text h2 {
-  font-size: 56px;
-  line-height: 0.94;
-  color: var(--tungsten);
+/* as tall as its words, in the middle of the space above the dock */
+.contact-text .window {
+  inset: 34px 64px 122px;
+  width: auto;
+  height: fit-content;
+  margin: auto 0;
+  animation: none;
+}
+
+/* text at a readable size; the social links and the way back share the last line */
+.contact-text .window-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  column-gap: 24px;
+  padding: 18px 28px 20px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.contact-text .window-body > * {
+  grid-column: 1 / -1;
+}
+
+.contact-text .window-body > .contact-links {
+  grid-column: 1;
+}
+
+.contact-text .window-body > .home-screen {
+  grid-column: 2;
+  align-self: center;
+  margin-top: 12px;
+}
+
+.contact-text .window-body p {
+  margin-top: 10px;
+}
+
+.contact-text .window-body .contact-mail {
+  justify-self: start;
+  margin-top: 14px;
+  font-size: 19px;
+}
+
+.home-screen {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 0;
+  font-weight: 800;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 5px;
+}
+
+.home-screen:hover {
+  text-decoration-thickness: 4px;
 }
 
 .contact-mail {
@@ -990,10 +1497,15 @@ html:not(.live) .signs {
   font-weight: 800;
   line-height: 1.1;
   text-decoration: none;
+  transition:
+    background-color 0.15s ease-out,
+    color 0.15s ease-out;
 }
 
-.contact-mail:hover {
-  background: #fff;
+/* on the paper window it turns to ink, instead of fading into the paper */
+.window .contact-mail:hover {
+  background: var(--ink);
+  color: var(--tungsten);
 }
 
 .contact-links {
@@ -1010,11 +1522,16 @@ html:not(.live) .signs {
   text-underline-offset: 5px;
 }
 
-.contact-text .contact-links a:hover {
-  color: var(--tungsten);
+.contact-links a:hover {
+  text-decoration-thickness: 4px;
 }
 
-.contact footer {
+/* along the bottom of the page, which is the bottom of the contact page (the body holds it) */
+body {
+  position: relative;
+}
+
+.site-footer {
   position: absolute;
   right: 0;
   bottom: 0;
@@ -1029,138 +1546,9 @@ html:not(.live) .signs {
   font-size: 14px;
 }
 
-/* ----------------------------------------------------------------- panel */
-
-.panel {
-  position: fixed;
-  inset: 0 0 0 auto;
-  width: min(480px, 100vw);
-  height: 100dvh;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  color: var(--ink);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  animation: panel-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 0.35s backwards;
-}
-
-.panel::backdrop {
-  background: transparent;
-}
-
-.panel.leaving {
-  transform: translateX(100%);
-  transition: transform 0.25s cubic-bezier(0.6, 0, 0.9, 0.4);
-}
-
-@keyframes panel-in {
-  from {
-    transform: translateX(100%);
-  }
-}
-
-.panel :focus-visible {
-  outline-color: var(--ink);
-}
-
-.panel-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
-  padding: 20px 30px 34px;
-}
-
-.panel-top {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 38px;
-  font-size: 17px;
-  font-weight: 700;
-}
-
-.panel-top span {
-  display: flex;
-  gap: 18px;
-}
-
-.panel-top button {
-  padding: 8px 0;
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 5px;
-}
-
-.panel-top button:hover {
-  text-decoration-thickness: 4px;
-}
-
-.panel h2:focus {
-  outline: none;
-}
-
-.panel h2 {
-  font-size: clamp(32px, 9vw, 46px);
-  line-height: 0.98;
-  overflow-wrap: anywhere;
-}
-
-.panel h2.long {
-  font-size: 26px;
-  line-height: 1.06;
-}
-
-.panel-image {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  margin-top: 24px;
-  background: var(--ink);
-}
-
-.panel-image img {
-  object-fit: cover;
-}
-
-.panel-text {
-  margin-top: 22px;
-  font-weight: 500;
-}
-
-.panel-facts {
-  display: grid;
-  gap: 4px;
-  margin-top: 22px;
-}
-
-.panel-facts div {
-  display: grid;
-  grid-template-columns: 76px 1fr;
-}
-
-.panel-facts dt {
-  font-weight: 800;
-}
-
-.panel-links {
-  margin-top: auto;
-  padding-top: 30px;
-}
-
-.panel-links a {
-  padding: 13px 18px 11px;
-  border: 2px solid var(--ink);
-  font-weight: 800;
-  line-height: 1.15;
-  text-decoration: none;
-}
-
-.panel-links a:first-child,
-.panel-links a:hover {
-  background: var(--ink);
-  color: #fff;
+/* while the camera flies in or out of a building */
+html.travelling {
+  overflow: hidden;
 }
 
 /* ------------------------------------------------- without the 3D scene */
@@ -1194,6 +1582,22 @@ html:not(.live) section {
 html:not(.live) .board,
 html:not(.live) .contact-text {
   margin-inline: auto;
+}
+
+/* the plain page: just the window's words */
+html:not(.live) .contact-text {
+  width: min(840px, 100%);
+  height: auto;
+  background: none;
+}
+
+html:not(.live) .contact-text :is(.screen-bar, .wallpaper, .files, .window-bar) {
+  display: none;
+}
+
+html:not(.live) .contact-text .window {
+  position: static;
+  box-shadow: none;
 }
 
 html:not(.live) .contact {
@@ -1284,13 +1688,17 @@ html:not(.live) .files svg {
     margin-top: 2px;
   }
 
-  .index-type,
-  .index-date {
+  /* the type and the date on one line under the title: "Project · Nov 2026" */
+  .index .index-meta {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 7px;
     grid-column: 2;
   }
 
-  .index-list li .index-type + .index-date {
-    margin-top: -2px;
+  .index .index-date:not(:empty)::before {
+    content: "·";
+    margin-right: 7px;
   }
 
   .index {
@@ -1298,27 +1706,34 @@ html:not(.live) .files svg {
     padding-bottom: 80px;
   }
 
+  /* one row: the heading, then the filters, which fade at the edge to show there are more */
   .hoarding {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 14px 0 14px 14px;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    min-height: 0;
+    padding: 12px 0 12px 14px;
   }
 
   .hoarding h2 {
-    font-size: 22px;
+    flex: none;
+    font-size: 20px;
   }
 
   .filters {
     flex-wrap: nowrap;
+    min-width: 0;
     overflow-x: auto;
-    padding-right: 14px;
+    padding-right: 40px;
     scrollbar-width: none;
     pointer-events: auto;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
   }
 
   .index .filters {
     margin-inline: -22px;
-    padding-inline: 22px;
+    padding-inline: 22px 40px;
   }
 
   .caption,
@@ -1327,24 +1742,90 @@ html:not(.live) .files svg {
   }
 }
 
-@media (max-width: 384px) {
+/* a phone's bar holds the sound switch and the five links; the clock gives way first */
+@media (max-width: 430px) {
   .bar-clock {
     display: none;
   }
 
+  .bar-sound {
+    margin-left: -6px;
+  }
+
+  .bar nav a {
+    padding: 9px 6px;
+  }
+}
+
+@media (max-width: 384px) {
   .bar nav {
     margin-inline: auto;
   }
 }
 
+@media (max-width: 360px) {
+  .bar {
+    gap: 2px;
+    padding: 0 4px;
+  }
+
+  .bar-sound {
+    margin-left: -4px;
+  }
+
+  .bar nav a {
+    padding: 9px 4px;
+    font-size: 13.5px;
+  }
+}
+
+/* fingers: 44 px to aim at, the look kept */
+@media (pointer: coarse) {
+  .bar-sound {
+    width: 44px;
+    height: 44px;
+  }
+
+  .filters button {
+    min-height: 44px;
+  }
+
+  .window-bar button::after {
+    inset: -16px;
+  }
+
+  .contact-links a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+
+  .home-screen {
+    min-height: 44px;
+  }
+}
+
 @media (max-aspect-ratio: 9/10) {
+  /* just the house on a phone: a 44 px square that covers less of the page (its name stays for screen readers) */
   .home-button {
     left: 14px;
     bottom: 14px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    gap: 0;
   }
 
-  .live.on-street .home-button {
-    bottom: 136px;
+  .home-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .stage {
@@ -1361,8 +1842,8 @@ html:not(.live) .files svg {
   }
 
   .screen {
-    width: 620px;
-    height: 401px;
+    --w: 620px;
+    --h: 401px;
   }
 
   .screen h1 {
@@ -1380,26 +1861,29 @@ html:not(.live) .files svg {
     display: none;
   }
 
+  /* five folders a little apart, with names a phone can show */
   .files {
-    bottom: 12px;
-    grid-template-columns: repeat(5, 112px);
+    bottom: 10px;
+    grid-template-columns: repeat(5, 108px);
+    column-gap: 12px;
+    padding: 5px 10px;
   }
 
   .files button {
     gap: 5px;
-    padding: 6px 2px;
-    font-size: 20px;
+    padding: 6px 0 5px;
+    font-size: 19px;
   }
 
   .files svg {
-    width: 54px;
+    width: 46px;
   }
 
   .board-about {
     grid-template-columns: 1fr;
     width: min(600px, calc(100vw - 28px));
     font-size: 16px;
-    line-height: 1.42;
+    line-height: 1.5;
   }
 
   .about-photo {
@@ -1434,70 +1918,92 @@ html:not(.live) .files svg {
   }
 
   .board-latest {
+    grid-template-columns: minmax(0, 1fr);
     width: min(600px, calc(100vw - 28px));
     padding: 22px 18px;
   }
 
-  /* smaller than the MacBook: the words hang in front of the window instead */
+  .latest-facts {
+    display: none;
+  }
+
+  .board-latest .latest-when {
+    display: inline;
+  }
+
+  /* smaller than the MacBook: the window hangs in front of the room instead, and the page grows to hold it.
+     The space above is the section's padding: as the card's margin it fell through to the top of the page, under the bar. */
   .live .contact-text {
-    position: absolute;
-    top: 46px;
-    width: 100%;
+    position: relative;
+    margin: 0 12px;
+    width: auto;
     height: auto;
-    padding: 20px 20px 18px;
-    border-radius: 0;
-    font-size: 16px;
-    line-height: 1.4;
-    gap: 10px;
+    overflow: visible;
+    background: none;
+  }
+
+  .live .contact,
+  .live.portrait .contact {
+    height: auto;
+    min-height: 100svh;
+    padding-top: 60px;
+    padding-bottom: 150px;
   }
 
   .contact-text {
     width: 100%;
     height: auto;
-    padding: 24px 20px;
+  }
+
+  .contact-text :is(.screen-bar, .wallpaper, .files) {
+    display: none;
+  }
+
+  .contact-text .window {
+    position: relative;
+    inset: auto;
   }
 
   .contact-text h2 {
-    font-size: clamp(30px, 9vw, 52px);
+    font-size: clamp(26px, 7.5vw, 34px);
+  }
+
+  /* one column of words at 16 px */
+  .contact-text .window-body {
+    display: block;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+
+  .contact-text .window-body > .home-screen {
+    display: inline-flex;
+    align-items: center;
   }
 
   .contact-mail {
     font-size: 18px;
   }
 
-  .contact footer {
-    padding: 8px 14px;
-    font-size: 12px;
+  .contact-links {
+    gap: 0 12px;
   }
 
-  /* the project slides up from below, leaving its sign in view above */
-  .panel {
-    inset: auto 0 0 0;
-    width: 100%;
-    height: auto;
-    max-height: 62dvh;
+  /* its words start clear of the Home button in the corner */
+  .site-footer {
+    padding: 8px 14px 8px 72px;
+    font-size: 13px;
+    line-height: 1.75;
   }
 
-  .panel.leaving {
-    transform: translateY(100%);
+  .site-footer a {
+    padding-block: 4px;
   }
+}
 
-  .panel-body {
-    padding: 12px 18px 22px;
-  }
-
-  .panel-top {
-    margin-bottom: 18px;
-  }
-
-  .panel-links {
-    padding-top: 22px;
-  }
-
-  @keyframes panel-in {
-    from {
-      transform: translateY(100%);
-    }
+/* a short phone fills its height with the About board: its last line stays clear of the Home button in the corner */
+@media (max-aspect-ratio: 9/10) and (max-height: 700px) {
+  .about-text {
+    padding-bottom: 46px;
   }
 }
 
@@ -1517,15 +2023,30 @@ html:not(.live) .files svg {
   }
 
   .caption,
+  .tip,
   .home-button,
+  .live.ready.away .home-button,
   .live .hoarding,
-  .screen :is(h1, .lead, .files),
-  .panel.leaving {
+  .screen :is(h1, .lead),
+  .live .screen .files,
+  :is(.site, .site iframe, .wallpaper),
+  main {
     transition: none;
   }
 
-  .panel,
-  .window {
+  .live.ready.away .home-button:hover {
+    transform: translateY(var(--lift));
+  }
+
+  /* .window.closing too: its own rule would win over plain .window */
+  .window,
+  .window.closing,
+  .site-sheet {
+    animation: none;
+  }
+
+  .note .dots::after {
+    width: auto;
     animation: none;
   }
 }
