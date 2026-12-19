@@ -80,6 +80,7 @@ async function fetchReposPage(
   const res = await fetch(url, {
     headers: buildHeaders(),
     next: { revalidate: REVALIDATE_SECONDS },
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!res.ok) {

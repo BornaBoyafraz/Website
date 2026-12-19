@@ -7,11 +7,13 @@ import { signFont } from "./fonts";
 export const revalidate = 3600;
 
 export default async function Home() {
-  // If GitHub is unreachable the curated projects still fill the skyline.
+  // A build without GitHub still has the curated projects. A refresh without it
+  // has to fail: Next then keeps the last good page, with every project on it.
   let repos: ProjectData[] = [];
   try {
     repos = await getProjects();
   } catch (error) {
+    if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") throw error;
     console.error("GitHub projects could not be loaded:", error);
   }
   const projects = buildCityProjects(repos);

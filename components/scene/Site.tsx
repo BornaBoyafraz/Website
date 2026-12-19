@@ -2,9 +2,9 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-/** The portfolio of bornaba.com as plain files (made by tools/editorial.sh). */
+/** The design bornaba.com had before this one, as plain files (made by tools/editorial.sh). */
 export const SITE_PAGE = "/editorial/index.html";
-const SITE_TITLE = "The current website of Borna B. Afraz";
+const SITE_TITLE = "The previous website of Borna B. Afraz";
 /** How wide the MacBook's display is for the site, in the site's own pixels */
 const WIDE = 1360;
 
@@ -246,7 +246,7 @@ export default function Site({ ready, inUse, onDesk, onOpen, onDock }: Props) {
           onClick={onOpen}
           onPointerMove={(event) => event.pointerType !== "touch" && near(event.nativeEvent.offsetY / event.currentTarget.offsetHeight)}
           onPointerLeave={() => near(0)}
-          aria-label="Use the laptop: the current website is on it"
+          aria-label="Use the laptop: the previous website is on it"
         />
       )}
     </>

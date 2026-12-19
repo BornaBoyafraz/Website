@@ -56,7 +56,8 @@ export async function GET(request: NextRequest) {
       wind_speed_unit: "ms",
     });
     const answer = await fetch(`https://api.open-meteo.com/v1/forecast?${query}`, {
-      next: { revalidate: KEEP_SECONDS },
+      // Next hands out a kept answer once more however old it is: yesterday's snow. The browser keeps this one.
+      cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
     if (!answer.ok) throw new Error(`Weather service: ${answer.status}`);
