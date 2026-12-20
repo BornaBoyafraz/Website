@@ -29,7 +29,7 @@ export const SAFEWALK_PROJECT: ManualProject = {
   id: "safewalk",
   title: "SafeWalk",
   description:
-    "SafeWalk is a safety-focused navigation platform designed to help users choose safer walking routes using location intelligence and safety-aware routing systems. The project combines a modern interface with practical urban safety concepts to support smarter and safer movement.",
+    "SafeWalk shows the fastest walking route in Toronto next to a second, different route, over a heatmap of incidents from Toronto Police open data. The heatmap does not change the routes.",
   href: "https://github.com/BornaBoyafraz/Safe-Walk",
   homepage: "https://safewalk-two.vercel.app/",
   categories: ["Project", "Pitch", "Researches/Articles"],
@@ -68,7 +68,7 @@ export const CODEPULSE_PROJECT: ManualProject = {
   id: "codepulse",
   title: "CodePulse",
   description:
-    "CodePulse is an AI-powered predictive code risk system built in Python. It analyzes GitHub repositories, studies commit history, and predicts which files are most likely to introduce bugs or instability before problems happen.",
+    "CodePulse reads the commit history of a GitHub project and gives each file a risk score, with the reasons behind it. It is a learning project in Python: the way it is tested still lets the model see the future, so the scores are not proven predictions.",
   href: "https://github.com/BornaBoyafraz/CodePulse",
   categories: ["Project"],
   startDate: "2026-05-01",
@@ -93,7 +93,7 @@ export const ANTIGEN_PROJECT: ManualProject = {
   id: "antigen",
   title: "Antigen",
   description:
-    "An ML classifier that detects prompt-injection attacks in LLM and agent inputs, benchmarked against real-world adversarial data from Gray Swan Arena.",
+    "A small ML classifier that flags prompt-injection text in LLM and agent inputs and shows which clues it used. It is trained and tested on a few hundred examples made for this project, not on real attacks.",
   href: "https://github.com/BornaBoyafraz/Antigen",
   categories: ["Project"],
   startDate: "2026-07-01",
@@ -133,7 +133,7 @@ export const MANUAL_PROJECTS: ManualProject[] = [
     id: "drake",
     title: "Drake",
     description:
-      'A tiny smart compiler that watches how a language model "thinks" step by step, then builds faster shortcuts for it on the fly using LLVM compiler technology.',
+      "A small compiler, written from scratch to learn, that watches the sizes in a language model's decode step, groups them into buckets and picks a plan for each. The bucket choice is compiled with LLVM. No speed-up has been measured yet.",
     href: "https://github.com/BornaBoyafraz/DRAKE---",
     categories: ["Project"],
     startDate: "2026-07-01",
@@ -217,7 +217,7 @@ export const MANUAL_PROJECTS: ManualProject[] = [
     id: "q-neo",
     title: "q-neo",
     description:
-      "q-neo is a featured build with both its GitHub source and a Loom walkthrough, so it belongs in both the Project and Pitch views.",
+      "A hackathon prototype, placed Top 10, that suggests whether to sell, repair, reuse or recycle an item. It is a web page and a demo with sample data: there is no real image recognition or pricing behind it yet.",
     href: "https://github.com/BornaBoyafraz/q-neo",
     homepage: "https://www.loom.com/share/79e478861c6242a99139f08a8f679ef3",
     categories: ["Project", "Pitch"],
