@@ -221,10 +221,10 @@ export const PROJECT_STORIES: Record<string, ProjectStory> = {
   },
 
   codepulse: {
-    lede: "A tool that reads a GitHub project's history and ranks the files most likely to cause bugs next, with the reasons.",
+    lede: "A tool that reads a GitHub project's history and ranks its recently changed files by risk, with the reasons.",
     why: [
       "Most tools that look for bugs read the code as it is now. CodePulse reads how it got there. A file changed 40 times in a month by six people has a story that the code alone does not tell.",
-      "Borna built it alone for a hackathon. The scores are estimates from past patterns: they show where bugs have gathered before, not where they will certainly appear.",
+      "Borna built it alone for a hackathon. The scores show where bugs have gathered before. They are not a proven forecast: the way it is tested still lets the model see changes that came later.",
     ],
     how: [
       {
@@ -241,11 +241,11 @@ export const PROJECT_STORIES: Record<string, ProjectStory> = {
       },
       {
         title: "Train a model",
-        text: "It goes back six months, and an XGBoost model learns which files needed a bug fix in the 30 days that followed.",
+        text: "An XGBoost model looks at one 30-day window about six months back, and learns what the files with a bug fix in it had in common.",
       },
       {
         title: "Explain the score",
-        text: "SHAP values show which of those numbers pushed a file's score up.",
+        text: "SHAP values show the three numbers that moved a file's score most, up or down.",
       },
     ],
     can: [
@@ -255,11 +255,10 @@ export const PROJECT_STORIES: Record<string, ProjectStory> = {
       "Keep results for 24 hours, so a second look is quick",
       "Handle large projects by reading the newest 15,000 commits",
     ],
-    made: ["Python", "XGBoost", "SHAP", "PyDriller", "pandas", "NetworkX", "FastAPI", "Plotly"],
+    made: ["Python", "XGBoost", "SHAP", "PyDriller", "pandas", "FastAPI", "Plotly"],
     facts: [
       { label: "Signals measured per file", value: "22" },
-      { label: "Days ahead it looks", value: "30" },
-      { label: "First run on a project", value: "60 to 120 s" },
+      { label: "Commits it reads at most", value: "15,000" },
       { label: "Well-known projects it was tested on", value: "4" },
     ],
   },
