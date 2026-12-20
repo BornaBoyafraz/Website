@@ -7,6 +7,7 @@ import type { CityProject } from "@/lib/cityProjects";
 import { CATEGORY_COLOR } from "@/lib/projectCategory";
 import { WORKING_ON_PROJECTS } from "@/lib/workingOn";
 import { AboutText, ABOUT_TITLE, ContactText, FilterButtons, LatestText, matches, ProjectRows, SkillsList, type Filter } from "./copy";
+import { address } from "./files";
 import Laptop, { APPS, Folder, type App } from "./Laptop";
 import ProjectPanel from "./ProjectPanel";
 import type { Run } from "./run";
@@ -23,6 +24,12 @@ const NAV: [SectionId, string][] = [
   ["projects", "Projects"],
   ["contact", "Contact"],
 ];
+
+/** The scene's code: asked for once more if the line drops */
+const start = () => import("./run").catch(() => new Promise((done) => setTimeout(done, 1000)).then(() => import("./run")));
+/** Asked for as soon as this file is there, before the page is awake (unless the browser could not use it) */
+const engine = typeof window !== "undefined" && "WebGL2RenderingContext" in window && "DecompressionStream" in window ? start() : null;
+engine?.catch(() => undefined);
 
 export default function Portfolio({
   projects,
@@ -46,6 +53,9 @@ export default function Portfolio({
   const [app, setApp] = useState<App | "desktop" | null>(null);
   const [sheet, setSheet] = useState(false);
   const [ready, setReady] = useState(false);
+  /** How often the scene has had to begin again because the graphics were taken away, and when */
+  const [round, setRound] = useState(0);
+  const losses = useRef<number[]>([]);
   const [sound, setSound] = useState(true);
   useEffect(() => {
     try {
@@ -258,12 +268,31 @@ export default function Portfolio({
       setApp(null);
       setReady(false);
     };
+    // the still picture again, and then a new scene on a new canvas, in the same place; unless it keeps happening
+    const back = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", back);
+      waiting = window.setTimeout(() => !gone && setRound((n) => n + 1), 600);
+    };
+    let waiting = 0;
+    const lost = () => {
+      const now = Date.now();
+      losses.current = [...losses.current.filter((t) => now - t < 90000), now];
+      if (losses.current.length > 2) return flat(new Error("The graphics context was lost"));
+      runRef.current?.stop();
+      runRef.current = null;
+      root.classList.remove("ready");
+      setApp(null);
+      setReady(false);
+      document.addEventListener("visibilitychange", back);
+      back();
+    };
     if (!("WebGL2RenderingContext" in window) || !("DecompressionStream" in window)) {
       root.classList.add("flat");
       return;
     }
     root.classList.add("live");
-    import("./run")
+    (engine ?? start())
       .then(({ run }) => {
         if (gone) return;
         runRef.current = run(
@@ -283,24 +312,26 @@ export default function Portfolio({
             section: setSection,
             openLaptop: () => openApp("desktop"),
             closeLaptop: () => setApp(null),
-            ready: () => {
-              root.classList.add("ready");
-              setReady(true);
-            },
+            ready: () => root.classList.add("ready"),
+            open: () => setReady(true),
+            lost,
             flat,
           },
           projects,
-          signFont
+          signFont,
+          round > 0
         );
       })
       .catch(flat);
     return () => {
       gone = true;
+      clearTimeout(waiting);
+      document.removeEventListener("visibilitychange", back);
       runRef.current?.stop();
       runRef.current = null;
       root.classList.remove("live", "ready", "flat", "panel-open", "at-laptop");
     };
-  }, [projects, signFont, openApp]);
+  }, [projects, signFont, openApp, round]);
 
   // the clock in the bar keeps time on its own until the scene takes it over (or if it never does)
   useEffect(() => {
@@ -330,7 +361,7 @@ export default function Portfolio({
   return (
     <>
       <div className="stage" aria-hidden="true">
-        <canvas ref={canvasRef} />
+        <canvas key={round} ref={canvasRef} />
       </div>
 
       <header className="bar">
@@ -415,7 +446,8 @@ export default function Portfolio({
             // until the city is there, the note only says so
             aria-disabled={ready ? undefined : true}
             onClick={() => {
-              if (!ready) return;
+              // (the picture is there a moment before the city is: whoever is that quick leaves as soon as it is)
+              if (!ready && !document.documentElement.classList.contains("ready")) return;
               if (runRef.current) runRef.current.outside();
               else go("about");
             }}
@@ -437,7 +469,8 @@ export default function Portfolio({
         <section id="about" className="scene" aria-labelledby="about-title" tabIndex={-1}>
           <div className="board board-about" ref={(el) => { boardRefs.current.about = el; }}>
             <div className="about-photo">
-              <Image src={portrait} alt="Borna working at a laptop" fill unoptimized priority />
+              {/* (after everything the first screen needs: the scene asks for it when it prints the billboard) */}
+              <Image src={portrait} alt="Borna working at a laptop" fill unoptimized loading="lazy" />
             </div>
             <div className="about-text">
               <h2 id="about-title">{ABOUT_TITLE}</h2>
@@ -584,7 +617,7 @@ export default function Portfolio({
               </button>
             </div>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="wallpaper" src="/scene/laptop-site.webp" alt="" decoding="async" loading="lazy" />
+            <img className="wallpaper" src={address("laptop-site.webp", false)} alt="" decoding="async" loading="lazy" />
             <div className="window window-contact" role="region" aria-labelledby="contact-title">
               <div className="window-bar">
                 <button type="button" onClick={() => toLaptop()} aria-label="Close, back to the home screen" />

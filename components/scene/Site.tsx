@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { address } from "./files";
 
 /** The design bornaba.com had before this one, as plain files (made by tools/editorial.sh). */
 export const SITE_PAGE = "/editorial/index.html";
@@ -224,8 +225,12 @@ export default function Site({ ready, inUse, onDesk, onOpen, onDock }: Props) {
   return (
     <>
       <div className="site" ref={box} data-there={there ? "1" : "0"}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="wallpaper" src="/scene/laptop-site.webp" alt="" decoding="async" fetchPriority="high" />
+        <picture>
+          {/* (a phone never shows it wider than itself: its own version, if there is one) */}
+          <source media="(max-aspect-ratio: 9/10) and (max-width: 500px)" srcSet={address("laptop-site.webp", true)} />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="wallpaper" src={address("laptop-site.webp", false)} alt="" decoding="async" fetchPriority="high" />
+        </picture>
         {wanted && (
           <iframe
             ref={frame}

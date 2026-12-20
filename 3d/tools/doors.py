@@ -1,18 +1,18 @@
 """Find the place for a street door on every building that can carry a sign.
 
-    python3 tools/doors.py
+    blender.nosync/bin/python tools/doors.py
 
 Writes lib/doorSites.ts, one line for each line of lib/signSites.ts. Run after signs.py.
 A door wants a flat piece of wall at street level, under its sign or a little past it (you
 come from the west, 10 m up: nearer than the sign it would be below the picture), off the
 building's corners, with no lamp post in front, and in sight from where the sign is read.
 """
-import array, gzip, json, math, os, re
+import array, json, math, os, re
+import pack
 
 HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
 CITY = HERE + "/public/scene/city"
-D = json.load(open(CITY + "/city.json")); raw = open(CITY + "/city.bin", "rb").read()
-if raw[:2] == b"\x1f\x8b": raw = gzip.decompress(raw)
+D = json.load(open(CITY + "/city.json")); raw = pack.read(CITY + "/city.bin")
 
 
 def part(name, kind):

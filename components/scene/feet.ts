@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { brightness, dimmed } from "./hand";
+import { json } from "./files";
 import { unpack } from "./unpack";
+import type { Turn } from "./warm";
 
 /**
  * The visitor's own legs and feet: dark blue jeans and white leather sneakers,
@@ -23,7 +25,7 @@ import { unpack } from "./unpack";
  * then, and the hips with it), and stand up. The feet stay where they came down.
  */
 
-const BASE = "/scene/feet/";
+const BASE = "feet/";
 type Span = [offset: number, count: number];
 type FeetInfo = {
   bones: { name: string; parent: number; pos: number[]; quat: number[]; length: number }[];
@@ -73,7 +75,7 @@ const clamp = THREE.MathUtils.clamp;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Denim: slubby threads running down the leg, some paler than others, and the diagonal of the twill, as a colour and a normal map */
-function denim(): [THREE.DataTexture, THREE.DataTexture] {
+async function denim(turn: Turn): Promise<[THREE.DataTexture, THREE.DataTexture]> {
   const n = 256;
   const col = new Uint8Array(n * n * 4);
   const nor = new Uint8Array(n * n * 4);
@@ -83,29 +85,35 @@ function denim(): [THREE.DataTexture, THREE.DataTexture] {
   // each thread its own shade, and bands of them together; both thicken and thin along their length
   const thread = Array.from({ length: n }, () => [rand(), rand() * 6.28, 1 + Math.floor(rand() * 4)]);
   const bands = Array.from({ length: 14 }, () => [rand() * n, 2 + rand() * 7, rand() * 6.28, 1 + Math.floor(rand() * 3), rand() - 0.45]);
-  for (let x = 0; x < n; x++)
+  /** Twenty rows at a time: a phone takes a tenth of a second over all of it */
+  const rest = (i: number) => (i % 20 === 19 ? turn(() => undefined) : undefined);
+  for (let x = 0; x < n; x++) {
+    await rest(x);
     for (let y = 0; y < n; y++) {
-      const turn = (y / n) * 6.283;
+      const round = (y / n) * 6.283;
       const [a, ph, f] = thread[x];
       let streak = 0;
       for (const [at, wide, p, g, much] of bands) {
         const d = Math.abs(((x - at + 1.5 * n) % n) - n / 2) / wide;
-        if (d < 2.5) streak += much * Math.exp(-d * d) * (0.6 + 0.4 * Math.sin(turn * g + p));
+        if (d < 2.5) streak += much * Math.exp(-d * d) * (0.6 + 0.4 * Math.sin(round * g + p));
       }
-      const slub = (a - 0.5) * 0.6 + 0.25 * Math.sin(turn * f + ph);
+      const slub = (a - 0.5) * 0.6 + 0.25 * Math.sin(round * f + ph);
       const rib = Math.sin(((x + y) / 4) * 6.283);
       h[y * n + x] = rib * 0.5 + slub * 0.5;
       // (linear, so it scales the colour directly: about 0.85 on the whole)
       const v = clamp(0.85 + slub * 0.2 + rib * 0.025 + streak * 0.32, 0, 1);
       col.set([v * 255, v * 255, v * 255, 255], (y * n + x) * 4);
     }
-  for (let y = 0; y < n; y++)
+  }
+  for (let y = 0; y < n; y++) {
+    await rest(y);
     for (let x = 0; x < n; x++) {
       const dx = h[y * n + ((x + 1) % n)] - h[y * n + ((x + n - 1) % n)];
       const dy = h[((y + 1) % n) * n + x] - h[((y + n - 1) % n) * n + x];
       const l = Math.hypot(dx, dy, 2);
       nor.set([(-dx / l / 2 + 0.5) * 255, (-dy / l / 2 + 0.5) * 255, (1 / l + 0.5) * 255, 255], (y * n + x) * 4);
     }
+  }
   return [col, nor].map((d) => {
     const t = new THREE.DataTexture(d, n, n);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -155,8 +163,8 @@ type Foot = {
 /** A step under way: which foot, where it left from, and how far it has got */
 type Step = { foot: Foot; from: THREE.Vector3; to: THREE.Vector3; yaw: number; pitch: number; k: number; walking: boolean; start: number };
 
-export async function createFeet(): Promise<Feet> {
-  const [info, bin] = await Promise.all([fetch(BASE + "feet.json").then((r) => r.json() as Promise<FeetInfo>), unpack(BASE + "feet.bin")]);
+export async function createFeet(turn: Turn): Promise<Feet> {
+  const [info, bin] = await Promise.all([json<FeetInfo>(BASE + "feet.json"), unpack(BASE + "feet.bin")]);
   const B = info.body;
   const trash: { dispose(): void }[] = [];
 
@@ -177,7 +185,7 @@ export async function createFeet(): Promise<Feet> {
   trash.push(skeleton);
 
   /* ------------------------------------------------------------ surfaces */
-  const [weave, twill] = denim();
+  const [weave, twill] = await denim(turn);
   const shadowMap = blob();
   trash.push(weave, twill, shadowMap);
   // every surface is shaded by its vertices (ambient occlusion, worn denim) at half strength, so the colours are doubled

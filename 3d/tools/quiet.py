@@ -30,7 +30,7 @@ The window sill's picture is cleaned here too (window_sill below).
 Each map's count of specks left (texels a tenth above their surroundings, as
 they will be shown) is printed before and after.
 """
-import gzip, json, os, sys
+import json, os, sys
 
 import numpy as np
 
@@ -40,6 +40,7 @@ sys.argv = sys.argv[:1]
 states = [a for a in args if a not in ATLASES] or ["sky", "sun", "lamp", "screen"]
 atlases = [a for a in args if a in ATLASES] or list(ATLASES)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pack
 import room_bake as rb
 
 
@@ -52,7 +53,7 @@ def faces(info, atlas):
             continue
         f = {"room": "room.bin", "house": "house.bin"}.get(m.get("file"), "desk.bin")
         if f not in bin_:
-            bin_[f] = gzip.decompress(open(f"{rb.WEB}/{f}", "rb").read())
+            bin_[f] = pack.read(f"{rb.WEB}/{f}")
         read = lambda kind, span, n: np.frombuffer(bin_[f], kind, span[1], span[0]).reshape(-1, n)
         uv = read(np.uint16, m["uv1"], 2) / 65535.0
         idx = read(np.uint32 if m.get("wide") else np.uint16, m["index"], 3).astype(np.int64)
@@ -409,7 +410,7 @@ def kitchen_light(info):
     the mug's own light was baked at the desk, so there it is lit with this instead."""
     from PIL import Image
     spot = np.array(info["kitchen"]["cup"], float)
-    bin_ = gzip.decompress(open(f"{rb.WEB}/house.bin", "rb").read())
+    bin_ = pack.read(f"{rb.WEB}/house.bin")
     out = {}
     for st in ("sky", "lamp"):
         img = np.asarray(Image.open(f"{rb.WEB}/light-house-{st}.webp").convert("RGB")).astype(np.float64) / 255

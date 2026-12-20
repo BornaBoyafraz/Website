@@ -1,4 +1,5 @@
 import { createAmbience, createWayOut, OUTSIDE, type Air, type Ambience, type Outside } from "./ambience";
+import { bytes } from "./files";
 
 /**
  * Everything the page lets you hear: the room's few sounds (the window's lever
@@ -17,6 +18,9 @@ const NAMES = [
 export type SoundName = (typeof NAMES)[number];
 type File = SoundName | Outside;
 const KEY = "sound";
+/** The way out of the window, the first thing most visitors do; then what is out there, and home again. A phone fetches these before the others. */
+const FIRST: File[] = ["chair", "lever", "swing"];
+const SOON: File[] = [...FIRST, "wind", "traffic", "land", "shut", "step-wood-1", "step-wood-2", "step-wood-3", "step-wood-4", "sit", "cup-up", "sip", "cup-down"];
 
 export type Sounds = {
   play(name: SoundName, gain?: number): void;
@@ -24,15 +28,21 @@ export type Sounds = {
   air(a: Air): void;
   /** Stop whatever is sounding in the room (the picture has cut away from it) */
   hush(): void;
+  /** There is time now to fetch what will be heard: at the very first, or all of it */
+  ahead(what: "first" | "all"): void;
   on: boolean;
   stop(): void;
 };
 
-export function createSounds(): Sounds {
+/** `sparing`, on a phone, fetches only what comes first until it is told there is time for the rest (`ahead`). */
+export function createSounds(sparing = false): Sounds {
   let context: AudioContext | null = null;
   let way: ReturnType<typeof createWayOut> | null = null;
   let ambience: Ambience | null = null;
-  const wanted: File[] = [...NAMES, ...OUTSIDE];
+  const wanted: File[] = sparing ? [] : [...NAMES, ...OUTSIDE];
+  const want = (names: readonly File[]) => {
+    for (const name of names) if (!wanted.includes(name)) wanted.push(name);
+  };
   const buffers = new Map<File, AudioBuffer>();
   /** The files, fetched ahead (that needs no click); a file that fails is fetched again next time */
   const files = new Map<File, Promise<ArrayBuffer>>();
@@ -53,10 +63,7 @@ export function createSounds(): Sounds {
   const fetchAll = () => {
     for (const name of wanted) {
       if (buffers.has(name) || files.has(name) || (odd.get(name) ?? 0) > 2) continue;
-      const file = fetch(`/scene/sound/${name}.${(NAMES as readonly string[]).includes(name) ? "wav" : "m4a"}`).then((r) => {
-        if (!r.ok) throw new Error(`${name}: ${r.status}`);
-        return r.arrayBuffer();
-      });
+      const file = bytes(`sound/${name}.${(NAMES as readonly string[]).includes(name) ? "wav" : "m4a"}`, FIRST.includes(name) ? "high" : "low");
       file.catch(() => files.delete(name));
       files.set(name, file);
     }
@@ -82,7 +89,7 @@ export function createSounds(): Sounds {
     });
   };
   // fetched a little after the page starts, so as not to slow the picture down; or at the first press
-  const early = window.setTimeout(() => on && fetchAll(), 6000);
+  const early = window.setTimeout(() => on && !sparing && fetchAll(), 6000);
   let resting = 0;
   let asleep = false;
   const wake = () => {
@@ -92,6 +99,7 @@ export function createSounds(): Sounds {
       if (!Context) return;
       context = new Context();
       way = createWayOut(context);
+      want(SOON);
     }
     decodeAll();
     window.clearTimeout(resting);
@@ -171,6 +179,13 @@ export function createSounds(): Sounds {
       ambience.air(a);
     },
     hush: () => silence(),
+    ahead(what) {
+      if (gone) return;
+      want(what === "first" ? FIRST : [...SOON, ...NAMES, ...OUTSIDE]);
+      // (before the first press they are only fetched; after it, made ready to be played too)
+      if (on && context) decodeAll();
+      else if (on) fetchAll();
+    },
     get on() {
       return on;
     },

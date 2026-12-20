@@ -240,15 +240,48 @@ function districtMaps() {
   return { districts, shore };
 }
 
+/** Which street is nearest in each block of 20 m, one running east and one north: a phone looks it up instead of
+ * going through them all for every dot. (No two streets that run the same way are close enough to share a block.) */
+const BLOCK = 20;
+function nearestStreets({ streets, origin, size }: CityData) {
+  const w = Math.ceil(size[0] / BLOCK), h = Math.ceil(size[1] / BLOCK);
+  const out = new Uint8Array(w * h * 2).fill(255);
+  for (const ax of [0, 1]) {
+    const best = new Float32Array(w * h).fill(Infinity);
+    streets.forEach((s, n) => {
+      if (s.ax !== ax) return;
+      const a0 = s.a[ax], a1 = s.b[ax], c0 = s.a[1 - ax], c1 = s.b[1 - ax];
+      for (let i = 0; i < (ax ? h : w); i++) {
+        const along = origin[ax] + (i + 0.5) * BLOCK, k = (along - a0) / (a1 - a0);
+        const middle = c0 + (c1 - c0) * k + s.bend * 4 * k * (1 - k), past = Math.max(a0 - along, along - a1);
+        for (let j = 0; j < (ax ? w : h); j++) {
+          const d = Math.max(Math.abs(origin[1 - ax] + (j + 0.5) * BLOCK - middle) - s.half, past);
+          const o = ax ? i * w + j : j * w + i;
+          if (d < best[o]) {
+            best[o] = d;
+            out[o * 2 + ax] = n;
+          }
+        }
+      }
+    });
+  }
+  const t = new THREE.DataTexture(out, w, h, THREE.RGFormat);
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+}
+
 /** One big plane. Roads, crossings, pavements, parks, rails and lake are drawn by the shader. */
 export function createGround(
   data: CityData,
   air: AirUniforms,
-  maps: { ground: THREE.Texture; road: THREE.Texture; paving: THREE.Texture },
+  // (`plan` is the picture `ground` was made from)
+  maps: { ground: THREE.Texture; plan: HTMLImageElement; road: THREE.Texture; paving: THREE.Texture },
   small: boolean
 ) {
   const n = data.streets.length;
   const { districts, shore } = districtMaps();
+  const nearest = small ? nearestStreets(data) : null;
   /** Leaves on the trees and green in the grass: 1 in summer, 0 in winter */
   const leaf = { value: 1 };
   const geometry = new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2);
@@ -264,12 +297,13 @@ export function createGround(
       uDistrict: { value: districts },
       uShore: { value: shore },
       uLeaf: leaf,
+      ...(nearest && { uNearest: { value: nearest } }),
     },
     vertexShader: `out vec3 vW; void main() { vW = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`,
     fragmentShader: /* glsl */ `
       ${AIR} ${MIRROR}
       uniform vec4 uStreet[${n}]; uniform vec4 uStreetB[${n}];
-      uniform sampler2D uGround, uRoad, uPaving, uDistrict, uShore; uniform float uLeaf;
+      uniform sampler2D uGround, uRoad, uPaving, uDistrict, uShore${small ? ", uNearest" : ""}; uniform float uLeaf;
       in vec3 vW; out vec4 color;
       struct Way { float d; float along; float lat; float half_; float track; };
       float line(float x, float w, float aa) { float k = max(aa, w); return (1. - smoothstep(max(w - aa, 0.), w + aa, abs(x))) * min(1., w / aa); }
@@ -325,7 +359,7 @@ export function createGround(
         vec2 g = (p - vec2(${data.origin[0]}., ${data.origin[1]}.)) / vec2(${data.size[0]}., ${data.size[1]}.);
         bool mapped = all(greaterThan(g, vec2(.002))) && all(lessThan(g, vec2(.998)));
         Way H = Way(1e3, 0., 0., 1., 0.), V = H;
-        if (mapped) for (int i = 0; i < ${n}; i++) {
+        ${small ? `if (mapped) for (int j = 0; j < 2; j++) { vec2 which = texelFetch(uNearest, ivec2((p - vec2(${data.origin[0]}., ${data.origin[1]}.)) / ${BLOCK}.), 0).rg * 255. + .5; int i = int(j > 0 ? which.y : which.x); if (i > 200) continue;` : `if (mapped) for (int i = 0; i < ${n}; i++) {`}
           vec4 s = uStreet[i], b = uStreetB[i]; bool ew = b.y < .5;
           float al = ew ? p.x : p.y, a0 = ew ? s.x : s.y, a1 = ew ? s.z : s.w, c0 = ew ? s.y : s.x, c1 = ew ? s.w : s.z;
           float k = (al - a0) / (a1 - a0), lat = (ew ? p.y : p.x) - mix(c0, c1, k) - b.w * 4. * k * (1. - k);
@@ -453,15 +487,20 @@ export function createGround(
   const plane = new THREE.Mesh(geometry, material);
   plane.frustumCulled = false;
   plane.renderOrder = 5; // after the buildings that hide most of it
-  const houses = outskirts(data, air, maps.ground.image as HTMLImageElement, small);
+  const houses = outskirts(data, air, maps.plan, small);
   const mesh = new THREE.Group().add(plane, ...houses.meshes);
   return {
     mesh,
     set(l: Light) {
       leaf.value = l.now.leaf;
     },
+    /** A surface that came after the rest */
+    lay(what: "road" | "paving", t: THREE.Texture) {
+      material.uniforms[what === "road" ? "uRoad" : "uPaving"].value = t;
+    },
     dispose() {
       for (const t of [geometry, material, districts, shore, houses]) t.dispose();
+      nearest?.dispose();
     },
   };
 }

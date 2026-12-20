@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { AIR, SHEEN, type AirUniforms } from "./air";
 import { CONDO, FACADE, GLASS, HOLE, lookOf, MASONRY, packLook, ROW, shopSigns, type Look } from "./facade";
+import { Beam, Chosen, Sight, Standing } from "./cull";
 import { createLedges, type Wall } from "./ledges";
 import { createSurfaces, GRAVEL, PANEL, PAVERS, SURFACE, TAR } from "./surfaces";
 
@@ -20,6 +21,9 @@ export type Buildings = {
   /** The same shapes for the shadow map, and the small parts for the one near the viewer */
   casters: THREE.Object3D[];
   nearCasters: THREE.Object3D[];
+  /** Pick out what this camera sees, and what throws a shadow into the near map; call before drawing with them */
+  see(camera: THREE.PerspectiveCamera): void;
+  shade(sun: THREE.OrthographicCamera): void;
   /** The tallest roof near a plan point, metres; coarse, for planning flights */
   heightAt(x: number, y: number): number;
   dispose(): void;
@@ -56,18 +60,36 @@ export function createBuildings(
     looks.push(look);
     table.set(packLook(look, raw[o + 1] / 255, raw[o + 2] / 255, top), i * ROW * 4);
   }
-  const pieces = keep(new THREE.DataTexture(table, width, table.length / width / 4, THREE.RGBAFormat, THREE.FloatType));
+  // Every dot of a wall reads seven of these: half the size is as good, and on a phone much quicker to fetch. But not for
+  // the number that says who is at home: it is kept whole, as it came, or other windows would be lit than in the still picture
+  if (small) for (let i = 0; i < count; i++) table[i * ROW * 4 + 2] = raw[i * 8 + 2];
+  const pieces = keep(new THREE.DataTexture(small ? Uint16Array.from(table, THREE.DataUtils.toHalfFloat) : table, width, table.length / width / 4, THREE.RGBAFormat, small ? THREE.HalfFloatType : THREE.FloatType));
   pieces.needsUpdate = true;
 
   /* ---- walls: one quad each */
   const wallRaw = new Int16Array(bin, ...data.spans.walls);
-  const wallData = new THREE.InstancedInterleavedBuffer(wallRaw, 8);
-  const quad = keep(new THREE.InstancedBufferGeometry());
-  quad.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), 3));
-  quad.setIndex([0, 1, 2, 0, 2, 3]);
-  quad.setAttribute("aSpan", new THREE.InterleavedBufferAttribute(wallData, 4, 0));
-  quad.setAttribute("aRise", new THREE.InterleavedBufferAttribute(wallData, 4, 4));
-  quad.instanceCount = wallRaw.length / 8;
+  const square = new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), 3);
+  const quads = (from: THREE.InstancedInterleavedBuffer, count: number) => {
+    const g = keep(new THREE.InstancedBufferGeometry());
+    g.setAttribute("position", square);
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    g.setAttribute("aSpan", new THREE.InterleavedBufferAttribute(from, 4, 0));
+    g.setAttribute("aRise", new THREE.InterleavedBufferAttribute(from, 4, 4));
+    g.instanceCount = count;
+    return g;
+  };
+  const wallCount = wallRaw.length / 8;
+  const standing = new Standing(wallRaw, 8, (i, at) => {
+    const o = i * 8;
+    at(wallRaw[o] / 10, wallRaw[o + 4] / 10, -wallRaw[o + 1] / 10);
+    at(wallRaw[o + 2] / 10, wallRaw[o + 5] / 10 + 1, -wallRaw[o + 3] / 10);
+  });
+  // all of them for the big shadow map; those in view for the picture; those in its box for the near shadow map
+  const seenWalls = new Chosen(standing);
+  const nearWalls = new Chosen(standing);
+  const allQuads = quads(new THREE.InstancedInterleavedBuffer(wallRaw, 8), wallCount);
+  const quad = quads(seenWalls.buffer, 0);
+  const nearQuads = quads(nearWalls.buffer, 0);
 
   const place = /* glsl */ `
     attribute vec4 aSpan, aRise;
@@ -101,37 +123,63 @@ export function createBuildings(
       // falls through to the light below
       unit = a; unitN = n;
     }`;
+  // Who is at home is drawn by lot from a 255th part, and the last bit of it decides. A graphics chip divides a little
+  // carelessly, each in its own way; whole numbers it divides as everyone does.
+  const WHOLE = /* glsl */ `precision highp int;
+    float part(float n) { uint u = uint(n + .5); float k = 1.; if (u < 16u) { u <<= 4; k *= .0625; } if (u < 64u) { u <<= 2; k *= .25; } if (u < 128u) { u <<= 1; k *= .5; } return float(((u << 24) + 127u) / 255u) * 5.9604644775390625e-8 * k; }
+  `;
+  const facade = FACADE.replace("    /*ROOFTOP*/", rooftop);
   const wallMaterial = keep(
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       side: THREE.DoubleSide,
       uniforms: { ...air, uPieces: { value: pieces }, uSurface: { value: surface.texture }, uShops: { value: shops } },
       vertexShader: wallVertex,
-      fragmentShader: FACADE.replace("    /*ROOFTOP*/", rooftop),
+      fragmentShader: small ? `${WHOLE}${facade.replace("seed = P0.z", "seed = part(P0.z)")}` : facade,
     })
   );
   const walls = new THREE.Mesh(quad, wallMaterial);
 
   /* ---- roofs: one triangle each */
   const capRaw = new Int16Array(bin, ...data.spans.caps);
-  const capData = new THREE.InstancedInterleavedBuffer(capRaw, 8);
-  const tri = keep(new THREE.InstancedBufferGeometry());
-  tri.setAttribute("position", new THREE.BufferAttribute(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 3));
-  tri.setAttribute("aAb", new THREE.InterleavedBufferAttribute(capData, 4, 0));
-  tri.setAttribute("aCz", new THREE.InterleavedBufferAttribute(capData, 4, 4));
-  tri.instanceCount = capRaw.length / 8;
+  const capCount = capRaw.length / 8;
+  const three_ = new THREE.BufferAttribute(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 3);
+  const tris = (from: THREE.InstancedInterleavedBuffer, count: number) => {
+    const g = keep(new THREE.InstancedBufferGeometry());
+    g.setAttribute("position", three_);
+    g.setAttribute("aAb", new THREE.InterleavedBufferAttribute(from, 4, 0));
+    g.setAttribute("aCz", new THREE.InterleavedBufferAttribute(from, 4, 4));
+    g.instanceCount = count;
+    return g;
+  };
   let firstUnit = 0;
-  while (firstUnit < tri.instanceCount && capRaw[firstUnit * 8 + 7] >= 0) firstUnit++;
+  while (firstUnit < capCount && capRaw[firstUnit * 8 + 7] >= 0) firstUnit++;
+  const lying = new Standing(
+    capRaw,
+    8,
+    (i, at) => {
+      const o = i * 8;
+      for (const k of [0, 2, 4]) at(capRaw[o + k] / 10, capRaw[o + 6] / 10, -capRaw[o + k + 1] / 10);
+    },
+    firstUnit
+  );
+  const seenCaps = new Chosen(lying);
+  const nearCaps = new Chosen(lying);
+  const allTris = tris(new THREE.InstancedInterleavedBuffer(capRaw, 8), capCount);
+  const tri = tris(seenCaps.buffer, 0);
+  const nearTris = tris(nearCaps.buffer, 0);
+  /** Where the rooftop units begin among the roofs in view */
+  const uFirst = { value: 0 };
   const capPoint = /* glsl */ `attribute vec4 aAb, aCz; vec3 capPoint() { vec2 p = (aAb.xy * position.x + aAb.zw * position.y + aCz.xy * position.z) * .1; return vec3(p.x, aCz.z * .1, -p.y); }`;
   const roofMaterial = keep(
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       side: THREE.DoubleSide,
-      uniforms: { ...air, uSurface: { value: surface.texture } },
-      vertexShader: /* glsl */ `${capPoint} invariant gl_Position; out vec3 vW; out vec2 vTop; flat out float vId; flat out vec2 vSize;
+      uniforms: { ...air, uSurface: { value: surface.texture }, uFirst },
+      vertexShader: /* glsl */ `uniform int uFirst; ${capPoint} invariant gl_Position; out vec3 vW; out vec2 vTop; flat out float vId; flat out vec2 vSize;
         void main() { vW = capPoint(); vId = aCz.w; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
           // the lid of a rooftop unit is two triangles in a row
-          bool second = (gl_InstanceID - ${firstUnit}) % 2 != 0; vTop = second ? vec2(position.y, position.y + position.z) : vec2(position.y + position.z, position.z);
+          bool second = (gl_InstanceID - uFirst) % 2 != 0; vTop = second ? vec2(position.y, position.y + position.z) : vec2(position.y + position.z, position.z);
           vSize = second ? vec2(distance(aAb.zw, aCz.xy), distance(aAb.xy, aCz.xy)) * .1 : vec2(distance(aAb.xy, aAb.zw), distance(aAb.zw, aCz.xy)) * .1; }`,
       fragmentShader: /* glsl */ `
         ${AIR}
@@ -166,7 +214,7 @@ export function createBuildings(
 
   /* ---- balconies, cornices and awnings */
   const list: Wall[] = [];
-  for (let i = 0; i < quad.instanceCount; i++) {
+  for (let i = 0; i < wallCount; i++) {
     const o = i * 8;
     const id = wallRaw[o + 6];
     if (id < 0) continue;
@@ -239,15 +287,21 @@ export function createBuildings(
     );
   const wallShape = `${place} invariant gl_Position; varying vec3 vW; void main() { vec2 q, al; float l; vW = wallPoint(q, l, al); gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
   const capShape = `${capPoint} invariant gl_Position; void main() { vec3 vW = capPoint(); gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
-  const outline = [new THREE.Mesh(quad, depthOnly(wallShape, false, true)), new THREE.Mesh(tri, depthOnly(capShape, false))];
+  // (only a house being visited has a hole in its wall; a graphics chip throws hidden dots away sooner where nothing can be cut out)
+  const whole = new THREE.Mesh(quad, depthOnly(wallShape, false));
+  const holed = new THREE.Mesh(quad, depthOnly(wallShape, false, true));
+  let looked = false;
+  const outline = [whole, holed, new THREE.Mesh(tri, depthOnly(capShape, false))];
   outline.forEach((m) => (m.renderOrder = -5));
-  const casters = [
-    new THREE.Mesh(quad, depthOnly(wallShape, true)),
-    new THREE.Mesh(tri, depthOnly(capShape, true)),
-    new THREE.Mesh(towerGeometry, depthOnly("void main() { gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }", true)),
-  ];
+  const shapes = [depthOnly(wallShape, true), depthOnly(capShape, true), depthOnly("void main() { gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }", true)];
+  const casters = [allQuads, allTris, towerGeometry].map((g, i) => new THREE.Mesh(g, shapes[i]));
+  const nearCasters = [...[nearQuads, nearTris, towerGeometry].map((g, i) => new THREE.Mesh(g, shapes[i])), ...ledges.casters];
   const meshes = [...outline, walls, roofs, tower, ...ledges.meshes];
-  for (const m of [...meshes, ...casters, ...ledges.casters]) m.frustumCulled = false;
+  for (const m of [...meshes, ...casters, ...nearCasters]) m.frustumCulled = false;
+  // (the tower is one thing in one place: its shadow can be left out as a whole)
+  nearCasters[2].frustumCulled = true;
+  const sight = new Sight();
+  const beam = new Beam();
 
   /* ---- a coarse map of roof heights */
   const [x0, y0] = data.origin;
@@ -278,5 +332,32 @@ export function createBuildings(
     return m;
   };
 
-  return { meshes, casters, nearCasters: ledges.casters, heightAt, dispose: () => trash.forEach((x) => x.dispose()) };
+  return {
+    meshes,
+    casters,
+    nearCasters,
+    see(camera) {
+      // (both at first, when shaders are got ready)
+      if (looked) whole.visible = !(holed.visible = air.uWayIn.value.x < 1e5);
+      looked = true;
+      if (!sight.look(camera)) return;
+      seenWalls.fill(sight);
+      seenCaps.fill(sight);
+      // (never none at all: the first drawing, before anyone looks, is what gets a shader ready)
+      quad.instanceCount = Math.max(1, seenWalls.count);
+      tri.instanceCount = Math.max(1, seenCaps.count);
+      uFirst.value = seenCaps.before;
+      ledges.see(sight);
+    },
+    shade(sun) {
+      if (!beam.look(sun)) return;
+      nearWalls.fill(beam);
+      nearCaps.fill(beam);
+      nearQuads.instanceCount = nearWalls.count;
+      nearTris.instanceCount = nearCaps.count;
+      ledges.shade(beam);
+    },
+    heightAt,
+    dispose: () => trash.forEach((x) => x.dispose()),
+  };
 }

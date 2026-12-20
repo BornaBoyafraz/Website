@@ -14,9 +14,12 @@ export const metadata: Metadata = {
   title: SITE_TITLE,
   description: SITE_DESCRIPTION,
   icons: {
-    icon: [{ url: "/pictures/icon.png", type: "image/png" }],
-    shortcut: [{ url: "/pictures/icon.png", type: "image/png" }],
-    apple: [{ url: "/pictures/icon.png", type: "image/png" }],
+    // (made from pictures/icon.png, which is a megabyte and a half)
+    icon: [
+      { url: "/pictures/icon-48.png", type: "image/png", sizes: "48x48" },
+      { url: "/pictures/icon-192.png", type: "image/png", sizes: "192x192" },
+    ],
+    apple: [{ url: "/pictures/icon-180.png", type: "image/png", sizes: "180x180" }],
   },
   openGraph: {
     title: "Borna Afraz",

@@ -1,4 +1,5 @@
 import type { CityProject } from "@/lib/cityProjects";
+import { letGo } from "./sheet";
 
 /**
  * The print of every project: one series of screen prints, drawn here rather than downloaded.
@@ -741,6 +742,7 @@ function speckle(g: G, width: number, height: number) {
   g.setTransform(k, 0, 0, k, 0, 0);
   g.fillStyle = g.createPattern(tile, "repeat")!;
   g.fillRect(0, 0, width / k, height / k);
+  letGo(tile);
 }
 
 /**

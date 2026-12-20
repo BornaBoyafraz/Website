@@ -127,16 +127,17 @@ section[tabindex="-1"]:focus {
   height: 100vh;
   height: 100lvh;
   /* the same view as the first frame, so the live one can take over unseen;
-     the picture sees a little more above and below than most screens need */
-  background: var(--ink) url("/scene/still-day.webp") center / auto 109.27%;
+     the picture sees a little more above and below than most screens need
+     (the pictures' addresses are written into the page by components/scene/early.ts) */
+  background: var(--ink) var(--still-day) center / auto 109.27%;
 }
 
 .at-dusk .stage {
-  background-image: url("/scene/still-dusk.webp");
+  background-image: var(--still-dusk);
 }
 
 .at-night .stage {
-  background-image: url("/scene/still-night.webp");
+  background-image: var(--still-night);
 }
 
 @media (max-aspect-ratio: 144/100) {
@@ -698,7 +699,8 @@ html:not(.live) .wallpaper {
 }
 
 .window-body {
-  flex: 1;
+  /* (not "1": Safari gives a window as tall as its words no height at all then) */
+  flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-color: rgb(128 136 160 / 0.7) transparent;
@@ -1533,6 +1535,8 @@ body {
 
 .site-footer {
   position: absolute;
+  /* over the MacBook's display, which a phone lays on the picture behind the contact page */
+  z-index: 3;
   right: 0;
   bottom: 0;
   left: 0;
@@ -1829,16 +1833,16 @@ html:not(.live) .files svg {
   }
 
   .stage {
-    background-image: url("/scene/still-day-tall.webp");
+    background-image: var(--still-day-tall);
     background-size: cover;
   }
 
   .at-dusk .stage {
-    background-image: url("/scene/still-dusk-tall.webp");
+    background-image: var(--still-dusk-tall);
   }
 
   .at-night .stage {
-    background-image: url("/scene/still-night-tall.webp");
+    background-image: var(--still-night-tall);
   }
 
   .screen {

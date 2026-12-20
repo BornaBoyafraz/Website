@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { coffeeMaterial, dialMaterial, steamMaterial, steamTrail } from "./coffee";
 import { AIR, MIRROR, type AirUniforms } from "./city/air";
+import type { Turn } from "./warm";
+import { json } from "./files";
+import { rescaled, type Pictures } from "./pictures";
 import type { Light } from "./sky/light";
 import { roomMatrix } from "./tour";
 import { unpack } from "./unpack";
@@ -12,15 +15,17 @@ import { unpack } from "./unpack";
  * itself is drawn live, so it lies where the sun really puts it.
  */
 
-const BASE = "/scene/desk/";
+const BASE = "desk/";
 const STATES = ["sky", "sun", "lamp", "screen"] as const;
 type State = (typeof STATES)[number];
+/** The pictures with the light in them, by what they were made for; the kitchen's door has its own, cut from the kitchen's (door.mjs) */
+type Atlas = "shell" | "things" | "room" | "house" | "door";
 type Span = [offset: number, count: number];
 
 type MeshInfo = {
   object: string;
   material: string;
-  atlas: "shell" | "things" | "room" | "house" | null;
+  atlas: Atlas | null;
   /** Meshes of the rest of the room are in room.bin, fetched once the desk is up */
   file?: "room" | "house";
   position: Span;
@@ -100,16 +105,28 @@ export type Desk = {
   setLight(l: Light, lamp: number, screen: THREE.Color): void;
   /** 0 closed, 1 wide open; `lever` 0 down (locked) to 1 turned up */
   setWindow(open: number, lever: number): void;
-  /** The rest of the room, once it is in the scene (null if it could not come) */
-  furnished: Promise<THREE.Object3D | null>;
-  /** The kitchen, once it is there (null if it never will be) */
-  kitchenReady: Promise<THREE.Object3D | null>;
+  /** Once everything these things are covered with is there (they can be drawn before, in plain colours) */
+  dressed(things: THREE.Object3D[]): Promise<void>;
+  /** Once the light in the room is there: what everything in it is lit by */
+  lit: Promise<void>;
+  /** Fetch the rest of the room. It is put in the scene when `place` says so, or else at once. Null if it could not come */
+  furnish(place?: Place): Promise<THREE.Object3D | null>;
+  /** And the kitchen behind it; or only its door, for someone who will never go in. After the room */
+  equip(place?: Place, doorOnly?: boolean): Promise<THREE.Object3D | null>;
+  /** The files those two will ask for, to be sent for ahead of them (files.ts) */
+  files(part: "room" | "house" | "door"): string[];
   /** The reflections, made ready before anything is drawn (they are part of every surface's shader) */
   reflections(): boolean;
   /** `puff` 0 to 1 adds a burst of steam; `hours` is the visitor's clock, for the watch */
   update(seconds: number, puff: number, hours: number): void;
   dispose(): void;
 };
+
+/** The layer for things on the desk that cannot be drawn yet (on a phone): only their shadows can be seen */
+export const HELD = 3;
+
+/** Gets a part that came late ready to be seen, and comes back when it may be */
+export type Place = (part: THREE.Object3D) => Promise<void>;
 
 const linear = /* glsl */ `
   uniform vec3 uLights[4];
@@ -118,6 +135,9 @@ const linear = /* glsl */ `
     vec3 o = vec3(0.); // at the rim of a triangle these can dip below zero
     return pow(max(sky, o), g) * peak.x * uLights[0] + pow(max(sun, o), g) * peak.y * uLights[1] + pow(max(lamp, o), g) * peak.z * uLights[2] + pow(max(screen, o), g) * peak.w * uLights[3];
   }
+  /** On a phone, each source by itself: by day the lamp is off, at night there is no sun, and their pictures need not be read */
+  vec3 lightOf(vec3 c, float peak, vec3 source) { return pow(max(c, vec3(0.)), vec3(2.2)) * peak * source; }
+  bool shines(vec3 source) { return source.x + source.y + source.z > 0.; }
 `;
 
 const BEAM = /* glsl */ `
@@ -125,9 +145,15 @@ const BEAM = /* glsl */ `
   float beamAt(vec3 p, vec3 n) {
     float flat_ = 1. - abs(dot(n, uBeamDir)); vec4 q = uBeamAt * vec4(p + n * (.0012 + .0035 * flat_), 1.); vec3 s = q.xyz * .5 + .5; if (s.x < 0. || s.y < 0. || s.x > 1. || s.y > 1.) return 0.;
     float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))), sum = 0.;
+    #include <beam_edge>
     for (int i = 0; i < 9; i++) { float r = sqrt((float(i) + .5) / 9.) * .00115, t = a + float(i) * 2.39996; sum += texture(uBeamMap, vec3(s.xy + vec2(cos(t), sin(t)) * r, s.z - .00022)); }
     return sum / 9.;
   }
+`;
+/** On a phone the outermost three are asked first: where they agree this is no edge, and there is nothing to soften */
+const BEAM_EDGE = /* glsl */ `
+    for (int i = 6; i < 9; i++) { float r = sqrt((float(i) + .5) / 9.) * .00115, t = a + float(i) * 2.39996; sum += texture(uBeamMap, vec3(s.xy + vec2(cos(t), sin(t)) * r, s.z - .00022)); }
+    if (sum < .001 || sum > 2.999) return sum / 3.; sum = 0.;
 `;
 
 /** Where the reflections were recorded from, in the room. */
@@ -160,39 +186,58 @@ const tm = [new THREE.Matrix4(), new THREE.Matrix4()];
 const tq = new THREE.Quaternion();
 const tq2 = new THREE.Quaternion();
 
-export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms, small: boolean): Promise<Desk> {
-  const [info, bin] = await Promise.all([
-    fetch(BASE + "desk.json").then((r) => r.json() as Promise<DeskInfo>),
-    unpack(BASE + "desk.bin"),
-  ]);
+/** The card has its own copy of a shape: once it has been handed over, and nothing here reads it again, ours can go */
+function letGo(geometry: THREE.BufferGeometry) {
+  for (const part of [geometry.index, ...Object.values(geometry.attributes)])
+    if (part instanceof THREE.BufferAttribute) part.onUpload(() => (part.array = new Uint8Array(0)));
+}
 
-  const loader = new THREE.TextureLoader().setPath(BASE);
+export const deskInfo = () => json<DeskInfo>(BASE + "desk.json");
+
+export async function createDesk(renderer: THREE.WebGLRenderer, info: DeskInfo, air: AirUniforms, small: boolean, pictures: Pictures, turn: Turn): Promise<Desk> {
+  const bin = await unpack(BASE + "desk.bin");
+  (THREE.ShaderChunk as unknown as Record<string, string>).beam_edge = small ? BEAM_EDGE : "";
+
   const trash: { dispose(): void }[] = [];
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const textures = new Map<string, Promise<THREE.Texture>>();
   const texture = (file: string, color: boolean, repeat = 1) => {
-    const key = `${file}:${color}:${repeat}`;
-    let t = textures.get(key);
-    if (!t) {
-      t = loader.loadAsync(file).then((x) => {
-        x.wrapS = x.wrapT = THREE.RepeatWrapping;
-        x.repeat.setScalar(repeat);
-        x.anisotropy = maxAniso;
-        x.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-        trash.push(x);
-        return x;
-      });
-      textures.set(key, t);
-    }
+    const key = `${file}:${color}`;
+    const known = textures.get(`${key}:${repeat}`) ?? textures.get(key);
+    const t = known
+      ? known.then((x) => {
+          if (x.repeat.x === repeat) return x;
+          const twin = rescaled(x, repeat);
+          trash.push(twin);
+          return twin;
+        })
+      : pictures.load(BASE + file, (x) => {
+          x.wrapS = x.wrapT = THREE.RepeatWrapping;
+          x.repeat.setScalar(repeat);
+          x.anisotropy = maxAniso;
+          x.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+          trash.push(x);
+        });
+    if (!known) textures.set(key, t);
+    textures.set(`${key}:${repeat}`, t);
     return t;
   };
-  const plain = async (file: string) => {
-    const x = await loader.loadAsync(file);
-    x.colorSpace = THREE.NoColorSpace;
-    x.anisotropy = maxAniso;
-    trash.push(x);
-    return x;
+  const plain = (file: string) =>
+    pictures.load(BASE + file, (x) => {
+      x.anisotropy = maxAniso;
+      trash.push(x);
+    });
+  // (until a picture is there, a single dot stands in for it: the shaders can be got ready with that)
+  const plainPicture = (r: number, g: number, b: number, color: boolean) => {
+    const t = new THREE.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1);
+    t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.needsUpdate = true;
+    trash.push(t);
+    return t;
   };
+  const white = plainPicture(255, 255, 255, true);
+  const flat = plainPicture(128, 128, 255, false);
+  const unlit: THREE.Texture = plainPicture(0, 0, 0, false);
 
   const lights = { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) };
   /** The kitchen's lights, as a share of the lamp light they were baked with: on after dark whatever the desk lamp is */
@@ -209,19 +254,28 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   const cupFrame = { value: new THREE.Matrix4() };
   const kitchenLight = { value: new THREE.Vector3() };
   const peaks = (of: (s: State) => number) => new THREE.Vector4(...(STATES.map(of) as [number, number, number, number]));
-  const atlas = async (a: "shell" | "things" | "room" | "house") => ({
-    name: a,
-    maps: await Promise.all(STATES.map((s) => plain(`light-${a}-${s}.webp`))),
-    peak: peaks((s) => info.light[`${a}-${s}`]),
+  /** The light as it was recorded for one part of the home; asked for when `there` is first looked at */
+  const lightOf = (a: Atlas) => {
+    const maps = STATES.map(() => ({ value: unlit }));
+    let coming: Promise<unknown> | null = null;
+    return {
+      maps,
+      peak: peaks((s) => info.light[`${a === "door" ? "house" : a}-${s}`]),
+      get there() {
+        return (coming ??= Promise.all(STATES.map((s, i) => plain(`light-${a}-${s}.webp`).then((t) => (maps[i].value = t)))));
+      },
+    };
+  };
+  const atlases = { shell: lightOf("shell"), things: lightOf("things"), room: lightOf("room"), house: lightOf("house"), door: lightOf("door") };
+  const probes = STATES.map(() => unlit);
+  const lit = Promise.all([atlases.shell.there, atlases.things.there, ...STATES.map((s, i) => plain(`probe-${s}.webp`).then((t) => (probes[i] = t)))]).then(() => {
+    shown = ""; // (the reflections are made of these)
   });
-  const [atlases, probes] = await Promise.all([
-    Promise.all((["shell", "things"] as const).map(atlas)),
-    Promise.all(STATES.map((s) => plain(`probe-${s}.webp`))),
-  ]);
+  lit.catch(() => undefined); // (whoever waits for it is told)
 
   /* -------------------------------------------------------- reflections */
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const blend = new THREE.WebGLRenderTarget(1024, 512, { type: THREE.HalfFloatType });
+  const blend = new THREE.WebGLRenderTarget(small ? 512 : 1024, small ? 256 : 512, { type: THREE.HalfFloatType });
   const blendScene = new THREE.Scene();
   const blendCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const { x0, x1, z0, z1 } = info.window;
@@ -252,6 +306,8 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   blendScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blendMaterial));
   blend.texture.mapping = THREE.EquirectangularReflectionMapping;
   let env: THREE.WebGLRenderTarget | null = null;
+  /** The light the reflections were last made in */
+  let shown = "";
   const scene = new THREE.Scene();
   const reflect = () => {
     const old = renderer.getRenderTarget();
@@ -269,10 +325,11 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
 
   /* ------------------------------------------------------------ sunbeam */
   const size = small ? 1024 : 2048;
-  const beamDepth = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
+  // (over the twelve metres of the beam sixteen bits are steps of a fifth of a millimetre)
+  const beamDepth = new THREE.DepthTexture(size, size, small ? THREE.UnsignedShortType : THREE.UnsignedIntType);
   beamDepth.compareFunction = THREE.LessEqualCompare;
   beamDepth.minFilter = beamDepth.magFilter = THREE.LinearFilter;
-  const beamMap = new THREE.WebGLRenderTarget(size, size, { depthTexture: beamDepth });
+  const beamMap = new THREE.WebGLRenderTarget(size, size, { depthTexture: beamDepth, ...(small && { format: THREE.RedFormat }) });
   trash.push(beamMap, beamDepth);
   const beam = { uBeam: { value: new THREE.Color(0, 0, 0) }, uBeamDir: { value: new THREE.Vector3(0, 1, 0) }, uBeamMap: { value: beamDepth }, uBeamAt: { value: new THREE.Matrix4() } };
   const beamCamera = new THREE.OrthographicCamera(-1.45, 1.45, 1.45, -1.45, 0, 12);
@@ -320,6 +377,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
     renderer.clear();
     scene.overrideMaterial = black;
     beamCamera.layers.set(0);
+    beamCamera.layers.enable(HELD);
     renderer.render(scene, beamCamera);
     scene.overrideMaterial = null;
     renderer.render(shadowScene, beamCamera);
@@ -328,19 +386,10 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   };
 
   /* ---------------------------------------------------------- materials */
-  const plainPicture = (r: number, g: number, b: number, color: boolean) => {
-    const t = new THREE.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1);
-    t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    t.needsUpdate = true;
-    trash.push(t);
-    return t;
-  };
-  const white = plainPicture(255, 255, 255, true);
-  const flat = plainPicture(128, 128, 255, false);
   const materials = new Map<string, THREE.Material>();
-  /** The rest of the room's light, once it has come */
-  const late: Awaited<ReturnType<typeof atlas>>[] = [];
-  const materialFor = async (m: MeshInfo) => {
+  /** When the pictures on each of them are there */
+  const dressed = new Map<THREE.Material, Promise<unknown>>();
+  const materialFor = (m: MeshInfo) => {
     const key = `${m.material}:${m.atlas}`;
     const known = materials.get(key);
     if (known) return known;
@@ -377,17 +426,18 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
     const keys = m.material === "keys";
     // the gaps between the keys are too narrow for the light map to say anything true
     const well = m.material === "keywell";
-    const [map, arm, normal] = await Promise.all([
-      d.map ? texture(d.map, !keys, d.scale ?? 1) : white,
-      d.arm ? texture(d.arm, false, d.scale ?? 1) : white,
-      d.normal ? texture(d.normal, false, d.scale ?? 1) : flat,
+    mat.map = mat.roughnessMap = mat.metalnessMap = white;
+    mat.normalMap = flat;
+    const atlas = m.atlas && atlases[m.atlas];
+    const pictured = Promise.all([
+      d.map && texture(d.map, !keys, d.scale ?? 1).then((t) => (mat.map = t)),
+      d.arm && texture(d.arm, false, d.scale ?? 1).then((t) => (mat.roughnessMap = mat.metalnessMap = t)),
+      d.normal && texture(d.normal, false, d.scale ?? 1).then((t) => (mat.normalMap = t)),
+      atlas && atlas.there,
     ]);
-    mat.map = map;
-    mat.roughnessMap = arm;
-    mat.metalnessMap = arm;
-    mat.normalMap = normal;
+    pictured.catch(() => undefined); // (whoever waits for it is told)
+    dressed.set(mat, pictured);
     mat.normalScale.setScalar(d.normal ? d.bump ?? 1 : 0);
-    const atlas = [...atlases, ...late].find((a) => a.name === m.atlas);
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, {
         uGlow: { value: shade ? new THREE.Vector3(1.9, 1.25, 0.72) : d.glow ? new THREE.Vector3(...d.glow).multiplyScalar(0.45) : new THREE.Vector3() },
@@ -398,7 +448,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
         uInKitchen: m.material === "cork" ? noFill : inKitchen, uFuzz: { value: fuzzy },
         uKitchenLight: kitchenLight, uThin: { value: thin ? 0.45 : 0 }, uSpecial: { value: new THREE.Vector3(well ? 0 : 1, well ? 0 : keys ? 0.12 : mesh_ ? 0.2 : 1, keys ? 1 : 0) }, uLights: lights, uPeak: { value: atlas ? atlas.peak : peaks((s) => info.vertexLight[s]) }, ...beam });
       if (atlas) {
-        atlas.maps.forEach((t, i) => (shader.uniforms[`uLight${i}`] = { value: t }));
+        atlas.maps.forEach((t, i) => (shader.uniforms[`uLight${i}`] = t));
       }
       const varyings = atlas
         ? "varying vec2 vLightUv;"
@@ -431,12 +481,14 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
             atlas && soft
               ? // (only from texels close in brightness: one far off belongs to something else, beyond the door's edge)
                 "mixLight(texture2D(uLight0, vLightUv).rgb, texture2D(uLight1, vLightUv).rgb, texture2D(uLight2, vLightUv).rgb, texture2D(uLight3, vLightUv).rgb, uPeak); { vec3 sum = baked; float n = 1., c = dot(baked, vec3(.33)) + .002; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { if (i == 0 && j == 0) continue; vec2 o = vLightUv + vec2(float(i), float(j)) * 5. / vec2(textureSize(uLight0, 0)); vec3 t = mixLight(texture2D(uLight0, o).rgb, texture2D(uLight1, o).rgb, texture2D(uLight2, o).rgb, texture2D(uLight3, o).rgb, uPeak); float w = 1. - smoothstep(.12, .3, abs(dot(t, vec3(.33)) + .002 - c) / c); sum += t * w; n += w; } baked = sum / n; }"
-              : atlas
+              : atlas && !small
                 ? "mixLight(texture2D(uLight0, vLightUv).rgb, texture2D(uLight1, vLightUv).rgb, texture2D(uLight2, vLightUv).rgb, texture2D(uLight3, vLightUv).rgb, uPeak)"
+              : atlas
+                ? "vec3(0.); if (shines(uLights[0])) baked += lightOf(texture2D(uLight0, vLightUv).rgb, uPeak.x, uLights[0]); if (shines(uLights[1])) baked += lightOf(texture2D(uLight1, vLightUv).rgb, uPeak.y, uLights[1]); if (shines(uLights[2])) baked += lightOf(texture2D(uLight2, vLightUv).rgb, uPeak.z, uLights[2]); if (shines(uLights[3])) baked += lightOf(texture2D(uLight3, vLightUv).rgb, uPeak.w, uLights[3])"
                 : "mixLight(vLightA, vLightB, vLightC, vLightD, uPeak)"
           };
           // (lit by lights that are on whatever the desk lamp is: as much of their light as with it on)
-          baked += pow(max(${atlas ? "texture2D(uLight2, vLightUv).rgb" : "vLightC"}, vec3(0.)), vec3(2.2)) * uPeak.z * max(vec3(uFill) - uLights[2], vec3(0.));
+          ${small ? "if (uFill > 0.) " : ""}baked += pow(max(${atlas ? "texture2D(uLight2, vLightUv).rgb" : "vLightC"}, vec3(0.)), vec3(2.2)) * uPeak.z * max(vec3(uFill) - uLights[2], vec3(0.));
           #ifdef USE_ENVMAP
           // (a thing carried away from where its light was baked: the light all round, without the shadows of its place)
           // (on the kitchen worktop, the kitchen's own light there: most on top, less on the sides, little underneath)
@@ -543,7 +595,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   stream.scale.setScalar(1e-4);
   scene.add(stream);
   trash.push(streamGeometry, stream.material as THREE.Material);
-  const build = async (m: MeshInfo, bin: ArrayBuffer, into: THREE.Object3D) => {
+  const build = (m: MeshInfo, bin: ArrayBuffer, into: THREE.Object3D) => {
     const g = new THREE.BufferGeometry();
     const attr = (name: string, array: THREE.TypedArray, size: number, normalized = false) =>
       g.setAttribute(name, new THREE.BufferAttribute(array, size, normalized));
@@ -571,7 +623,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
           ? dial
         : m.object === "display"
           ? new THREE.MeshBasicMaterial({ color: 0x000000 })
-          : await materialFor(m);
+          : materialFor(m);
     const mesh = new THREE.Mesh(g, material);
     mesh.name = m.object;
     // see-through things are drawn last, over what is behind them (the stage's second layer)
@@ -603,49 +655,72 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
     if (/^(laptop|lid|keys|display)/.test(m.object)) targets.laptop.push(mesh);
     if (m.object === "lamp") targets.lamp.push(mesh);
     if (/^(mug|handle|coffee|coaster)/.test(m.object)) targets.mug.push(mesh);
+    return mesh;
   };
-  await Promise.all(info.meshes.filter((m) => !m.file).map((m) => build(m, bin, scene)));
+  for (const m of info.meshes) if (!m.file) build(m, bin, scene);
+  const dress = async (things: THREE.Object3D[]) => {
+    const on = new Set<Promise<unknown> | undefined>();
+    for (const thing of things) thing.traverse((o) => o instanceof THREE.Mesh && on.add(dressed.get(o.material)));
+    await Promise.all(Array.from(on));
+  };
 
   /* --------------------------------------------- the rest of the room, later */
   // Seen only on the way home and from outside: it need not hold up the desk.
   const furnished = new THREE.Group();
   furnished.add(chair);
-  let kitchenDone: (house: THREE.Object3D | null) => void = () => undefined;
-  const kitchenReady = new Promise<THREE.Object3D | null>((done) => (kitchenDone = done));
-  const room = (async () => {
-    const [roomBin, light] = await Promise.all([unpack(BASE + info.room), atlas("room")]);
+  /** Part of the room from a file of its own: built, covered and lit, and then put in the scene */
+  const add = async (part: THREE.Object3D, list: MeshInfo[], file: ArrayBuffer, place?: Place) => {
+    const make = (m: MeshInfo) => {
+      const { geometry } = build(m, file, part);
+      geometry.computeBoundingSphere();
+      if (small) letGo(geometry);
+    };
+    // (a phone builds the furniture a piece at a time, between two frames)
+    for (const m of list) small ? await turn(() => make(m)) : make(m);
+    await dress([part]);
     if (gone) return null;
-    late.push(light);
-    await Promise.all(info.meshes.filter((m) => m.file === "room").map((m) => build(m, roomBin, furnished)));
+    await place?.(part);
     if (gone) return null;
-    furnished.traverse((o) => o instanceof THREE.Mesh && o.geometry.computeBoundingSphere());
-    scene.add(furnished);
+    scene.add(part);
     beamKey = ""; // the sun falls on the furniture too
-    // and the kitchen behind it, which only a trip for coffee needs: later still, and quietly if it is not there
-    if (info.meshes.some((m) => m.file === "house"))
-      (async () => {
-        const [houseBin, houseLight] = await Promise.all([unpack(BASE + "house.bin"), atlas("house")]);
-        if (gone) return;
-        late.push(houseLight);
-        const house = new THREE.Group();
-        house.add(doorTurn, carafe);
-        await Promise.all(info.meshes.filter((m) => m.file === "house").map((m) => build(m, houseBin, house)));
-        if (gone) return;
-        house.traverse((o) => o instanceof THREE.Mesh && o.geometry.computeBoundingSphere());
-        scene.add(house);
-        hasKitchen = true;
-        kitchenDone(house);
-      })().catch((error) => {
-        console.error("The kitchen could not be fetched:", error);
-        kitchenDone(null);
+    return part;
+  };
+  const furnish = (place?: Place) =>
+    unpack(BASE + info.room)
+      .then((file) => (gone ? null : add(furnished, info.meshes.filter((m) => m.file === "room"), file, place)))
+      .catch((error) => {
+        console.error("The room could not be furnished:", error);
+        return null;
       });
-    else kitchenDone(null);
-    return furnished;
-  })().catch((error) => {
-    console.error("The room could not be furnished:", error);
-    kitchenDone(null);
-    return null;
-  });
+  const equip = async (place?: Place, doorOnly = false) => {
+    const house = new THREE.Group();
+    house.add(doorTurn, carafe);
+    try {
+      const [file, list] = await Promise.all([
+        unpack(BASE + (doorOnly ? "door.bin" : "house.bin")),
+        doorOnly ? json<MeshInfo[]>(BASE + "door.json") : info.meshes.filter((m) => m.file === "house"),
+      ]);
+      if (gone || !list.length) return null;
+      const there = await add(house, list, file, place);
+      hasKitchen = !!there && !doorOnly;
+      return there;
+    } catch (error) {
+      console.error("The kitchen could not be fetched:", error);
+      return null;
+    }
+  };
+
+  const files = (part: "room" | "house" | "door") => {
+    const list = part === "door" ? ["door.json", "door.bin"] : [part === "room" ? info.room : "house.bin"];
+    list.push(...STATES.map((s) => `light-${part}-${s}.webp`));
+    for (const m of info.meshes) {
+      if (m.file !== part) continue;
+      const { map, arm, normal } = info.materials[m.material];
+      // (the plant's are on the desk already)
+      for (const f of [map, arm, normal]) if (f && !list.includes(f) && !textures.has(`${f}:true`) && !textures.has(`${f}:false`)) list.push(f);
+    }
+    return list.map((f) => BASE + f);
+  };
 
   /* ---------------------------------------------------------------- glass */
   const glass = new THREE.ShaderMaterial({
@@ -754,7 +829,7 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
   const outward = new THREE.Vector3(0, 0, -1).transformDirection(roomMatrix);
   const toRoom = new THREE.Matrix3().setFromMatrix4(roomMatrix.clone().invert());
   const v = new THREE.Vector3();
-  let shown = "";
+  let reflectedAt = -1e9;
   // the sunbeam's map, drawn once now: the curtain and the shades read it, and must find it there even
   // when the shaders are got ready before the first picture
   shine();
@@ -763,8 +838,11 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
     info,
     corners: info.corners.map((c) => new THREE.Vector3(...c)),
     targets,
-    furnished: room,
-    kitchenReady,
+    dressed: dress,
+    lit,
+    furnish,
+    equip,
+    files,
     reflections: () => !!scene.environment,
     sun: { uniforms: { ...beam, uKitchenLight: kitchenLight }, glsl: BEAM },
     setLight(l, lamp, screen) {
@@ -791,8 +869,11 @@ export async function createDesk(renderer: THREE.WebGLRenderer, air: AirUniforms
       glow.set(screen.r, screen.g, screen.b).multiplyScalar(0.9);
       shine();
       const key = [...lights.value.flatMap((c) => c.toArray()), dir.x, l.now.weather.cloud].map((c) => c.toFixed(2)).join();
-      if (key !== shown) {
+      // (while the lamp or the display changes colour a phone makes new reflections ten times a second, not at every picture)
+      const now = performance.now();
+      if (key !== shown && (!small || now - reflectedAt > 95)) {
         shown = key;
+        reflectedAt = now;
         reflect();
       }
     },

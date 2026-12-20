@@ -2,7 +2,11 @@ import * as THREE from "three";
 import type { SignInput } from "./boards";
 import type { AirUniforms } from "./city/air";
 import { createEntrances, STEP, type Door } from "./entrance";
+import { json } from "./files";
+import type { Pictures } from "./pictures";
+import { letGo, once } from "./sheet";
 import { unpack } from "./unpack";
+import { link, linked, prove, type Turn } from "./warm";
 
 /**
  * The gallery behind every project's street door. One room, modelled and lit by
@@ -12,7 +16,7 @@ import { unpack } from "./unpack";
  * the doorway on the floor, x to the right as you walk in, y up, -z into the building.
  */
 
-const BASE = "/scene/gallery/";
+const BASE = "gallery/";
 type Span = [offset: number, count: number];
 type MeshInfo = { material: string; position: Span; normal: Span; uv: Span; uv1?: Span; light?: Span; index: Span };
 type MaterialInfo = { color?: [number, number, number]; rough: number; metal: number; scale?: number; tint?: [number, number, number]; map?: string; normal?: string; leafy?: boolean };
@@ -67,7 +71,7 @@ const fragmentShader = /* glsl */ `
   vec3 reflection(vec3 p, vec3 r, float rough) {
     vec3 hi = vec3(${ROOM.half.toFixed(1)}, ${ROOM.high.toFixed(1)}, -${PASSAGE.deep.toFixed(1)}), lo = vec3(-${ROOM.half.toFixed(1)}, 0., -${ROOM.far.toFixed(1)});
     vec3 k = (mix(lo, hi, step(0., r)) - p) / (r + vec3(1e-5)); k = mix(k, vec3(1e3), step(k, vec3(0.))); float t = min(k.x, min(k.y, k.z)); vec3 h = p + r * t, d = normalize(h - uProbeAt);
-    vec2 at = vec2(atan(d.x, -d.z) / 6.2831853 + .5, asin(d.y) / 3.14159265 + .5); float blur = rough * t / max(distance(h, uProbeAt), .5), lod = clamp(log2(1. + blur * 120.), 0., 6.);
+    vec2 at = vec2(atan(d.x, -d.z) / 6.2831853 + .5, asin(d.y) / 3.14159265 + .5); float blur = rough * t / max(distance(h, uProbeAt), .5), lod = clamp(log2((1. + blur * 120.) * float(textureSize(uProbeA, 0).x) / 1024.), 0., 6.); // (phones have it at half the size)
     vec3 c = lin(textureLod(uProbeA, at, lod).rgb) * uProbePeak.x * uLamps + lin(textureLod(uProbeB, at, lod).rgb) * uProbePeak.y * uLine + lin(textureLod(uProbeC, at, lod).rgb) * uProbePeak.z * uDay;
     float edge = .02 + rough * t * .55; vec2 q = (h.xy - vec2(${PRINT.x.toFixed(2)}, ${PRINT.y.toFixed(2)})) / vec2(${PRINT.wide.toFixed(2)}, ${PRINT.tall.toFixed(2)}) + .5, o = abs(q - .5) * vec2(${PRINT.wide.toFixed(2)}, ${PRINT.tall.toFixed(2)}) - vec2(${(PRINT.wide / 2).toFixed(2)}, ${(PRINT.tall / 2).toFixed(2)});
     if (h.z < -${(ROOM.far - 0.05).toFixed(2)}) c = mix(c, picture(clamp(q, .02, .98), clamp(log2(1. + edge * 260.), 0., 8.)) * uProbePeak.x * .55 * uLamps, smoothstep(edge, -edge, o.x) * smoothstep(edge, -edge, o.y) * step(.001, uFade + .002));
@@ -162,7 +166,7 @@ export function createGallery(
   renderer: THREE.WebGLRenderer,
   air: AirUniforms,
   target: THREE.WebGLRenderTarget,
-  { projects, font, small }: { projects: SignInput[]; font: string; small: boolean }
+  { projects, font, small, pictures, turn }: { projects: SignInput[]; font: string; small: boolean; pictures: Pictures; turn: Turn }
 ) {
   const entrances = createEntrances(air, projects, font, small);
   const scene = new THREE.Scene();
@@ -170,14 +174,14 @@ export function createGallery(
   const camera = new THREE.PerspectiveCamera(50, 1, 0.02, 40);
   camera.matrixAutoUpdate = camera.matrixWorldAutoUpdate = false;
   const trash: { dispose(): void }[] = [];
-  const loader = new THREE.TextureLoader().setPath(BASE);
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   let gone = false;
-  const file = async (name: string, repeat = false) => {
-    const t = await loader.loadAsync(name);
-    t.colorSpace = THREE.NoColorSpace;
-    t.anisotropy = anisotropy;
-    if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  const file = async (name: string, repeat: boolean | "across" = false) => {
+    const t = await pictures.load(BASE + name, (x) => {
+      x.anisotropy = anisotropy;
+      if (repeat) x.wrapS = THREE.RepeatWrapping;
+      if (repeat === true) x.wrapT = THREE.RepeatWrapping;
+    });
     if (gone) t.dispose();
     trash.push(t);
     return t;
@@ -194,7 +198,7 @@ export function createGallery(
   let wanted = "";
   const lineFrom = new THREE.Color(1, 0.6, 0.1);
   const lineTo = lineFrom.clone();
-  let turn = 0;
+  let shows = 0;
   const hang = (c: CanvasImageSource & { width: number; height: number }) => {
     // the whole picture, as large as the frame lets it be, on its own paper
     const sheet = document.createElement("canvas");
@@ -209,7 +213,8 @@ export function createGallery(
     g.fillStyle = "#e9e3d8";
     g.fillRect(0, 0, W, H);
     g.drawImage(c, (W - c.width * size) / 2, (H - c.height * size) / 2, c.width * size, c.height * size);
-    const t = new THREE.CanvasTexture(sheet);
+    letGo(c);
+    const t = once(new THREE.CanvasTexture(sheet));
     t.colorSpace = THREE.NoColorSpace;
     t.anisotropy = anisotropy;
     if (shared.uOld.value !== plain && shared.uOld.value !== shared.uNew.value) shared.uOld.value.dispose();
@@ -220,10 +225,9 @@ export function createGallery(
 
   /* ------------------------------------------------------------- the room */
   const build = async () => {
-    const [info, bin] = await Promise.all([fetch(BASE + "gallery.json").then((r) => r.json() as Promise<Info>), unpack(BASE + "gallery.bin")]);
+    const [info, bin] = await Promise.all([json<Info>(BASE + "gallery.json"), unpack(BASE + "gallery.bin")]);
     const states = ["lamps", "strip", "day"] as const;
-    const [lights, probes] = await Promise.all([Promise.all(states.map((s) => file(`light-${s}.webp`))), Promise.all(states.map((s) => file(`probe-${s}.webp`)))]);
-    for (const p of probes) p.wrapS = THREE.RepeatWrapping;
+    const [lights, probes] = await Promise.all([Promise.all(states.map((s) => file(`light-${s}.webp`))), Promise.all(states.map((s) => file(`probe-${s}.webp`, "across")))]);
     const peaks = (p: States, sign = 1) => new THREE.Vector3(p.lamps, p.strip, p.day * sign);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     white.needsUpdate = true;
@@ -266,18 +270,19 @@ export function createGallery(
       })
     );
     if (gone) return false;
-    // its pictures one at a time, and its shader in the background: nothing may stutter for a room nobody is in yet
-    const all = [...lights, ...probes, ...(await Promise.all(Array.from(pictures.values())))];
-    for (const t of all) {
-      renderer.initTexture(t);
-      await new Promise((done) => setTimeout(done, 24));
-      if (gone) return false;
+    // its pictures came one at a time, and its shader is made in the background: nothing may stutter for a room nobody is in yet
+    if (small) {
+      // (a phone would stand still for its first picture too: so that is had between two frames, a piece at a time)
+      await link(renderer, turn, [room], { camera, target });
+      await linked(renderer, 4000);
+      await prove(renderer, turn, [room], { camera, target });
+    } else {
+      const old = renderer.getRenderTarget();
+      renderer.setRenderTarget(target);
+      const compiled = renderer.compileAsync(room, camera, scene);
+      renderer.setRenderTarget(old);
+      await Promise.race([compiled, new Promise((done) => setTimeout(done, 4000))]);
     }
-    const old = renderer.getRenderTarget();
-    renderer.setRenderTarget(target);
-    const compiled = renderer.compileAsync(room, camera, scene);
-    renderer.setRenderTarget(old);
-    await Promise.race([compiled, new Promise((done) => setTimeout(done, 4000))]);
     if (gone) return false;
     scene.add(room);
     return true;
@@ -301,7 +306,7 @@ export function createGallery(
     ));
   /** The picture of the room behind the doors that stay shut; without it there is only a warm glow */
   const glimpse = async () => {
-    const [info, lamps, strip] = await Promise.all([fetch(BASE + "gallery.json").then((r) => r.json() as Promise<Info>), file("view-lamps.webp"), file("view-strip.webp")]);
+    const [info, lamps, strip] = await Promise.all([json<Info>(BASE + "gallery.json"), file("view-lamps.webp"), file("view-strip.webp")]);
     if (!gone) entrances.peek(lamps, strip, [info.view.lamps, info.view.strip]);
   };
   let begun = false;
@@ -334,6 +339,8 @@ export function createGallery(
      * picture of the room behind them, and nothing to walk into */
     load,
     ready,
+    /** On a phone, to be asked for: the picture of the room behind the doors that stay shut */
+    glimpse: () => glimpse().catch(() => undefined),
     get loaded() {
       return loaded;
     },
@@ -361,9 +368,9 @@ export function createGallery(
       wanted = key;
       lineFrom.copy(first ? lineTo.set(color) : shared.uLine.value);
       lineTo.set(color);
-      const mine = ++turn;
+      const mine = ++shows;
       const up = (c: CanvasImageSource & { width: number; height: number }) => {
-        if (mine === turn && !gone) hang(c);
+        if (mine === shows && !gone) hang(c);
       };
       if (!cover) up(poster(title, color, font));
       else if (typeof cover !== "string") up(cover);
@@ -382,6 +389,10 @@ export function createGallery(
       point.set(x, y, z).applyMatrix4(toWorld);
       return { x: point.x, y: -point.z, up: point.y };
     },
+    /** Whether the picture on the wall has finished changing, so that nothing in the room moves */
+    get settled() {
+      return loaded && shared.uFade.value >= 1;
+    },
     /** 0 in the street, 1 once your eyes are used to the room */
     deep: 0,
     /** 0 in the street, 1 at the doorway and beyond it */
@@ -390,7 +401,7 @@ export function createGallery(
     seesStreet: true,
     /** Call once a frame, after the city's camera is set and before anything is drawn. */
     update(eye: THREE.PerspectiveCamera, dt: number) {
-      if (!begun) {
+      if (!begun && !small) {
         begun = true;
         glimpse().catch(() => undefined);
       }

@@ -32,6 +32,7 @@ export function airUniforms() {
     uFlash: u(0), // lightning
     uWind: u(new THREE.Vector2(1, 0)),
     uSeen: u<THREE.Data3DTexture | null>(null),
+    uNoise: u<THREE.Texture | null>(null), // phones only: see chooseNoise
     uShadowA: u<THREE.Texture | null>(null),
     uShadowB: u<THREE.Texture | null>(null),
     uShadowAm: u(new THREE.Matrix4()),
@@ -70,6 +71,45 @@ export function setAir(air: AirUniforms, l: Light, dome: Dome) {
   air.uCloud.value.copy(dome.cloud);
 }
 
+/* The unevenness of everything (stains, gravel, lawns) is numbers drawn by lot at the corners of a grid, smoothly joined.
+   Working them out takes a dozen sums a corner, and a street takes forty such patches a dot: a phone looks them up in a
+   small picture of them instead. `#include` is filled in when the shader is translated, so one text serves both. */
+const CHUNKS = THREE.ShaderChunk as unknown as Record<string, string>;
+const WORKED_OUT = /* glsl */ `
+float noise2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y); }
+`;
+const LOTS = 128;
+const LOOKED_UP = /* glsl */ `
+uniform sampler2D uNoise;
+float noise2(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3. - 2. * f); return textureLod(uNoise, (i + f + .5) / ${LOTS}., 0.).r; }
+`;
+CHUNKS.city_noise = WORKED_OUT;
+/* What a window pane shows: the sky, and the towers opposite. A phone only works out the one that shows there. */
+const PANES = {
+  all: ["vec3 s = sky(vec3(r.x, abs(r.y) + .01, r.z), 2.);", ""],
+  one: ["vec3 s;", "if (there < 1.) { s = sky(vec3(r.x, abs(r.y) + .01, r.z), 2.); if (there <= 0.) return s; } else s = uAround[0];"],
+};
+[CHUNKS.city_mirror_sky, CHUNKS.city_mirror_towers] = PANES.all;
+
+/** Call before any of the city's shaders is translated. Returns the picture to throw away at the end, if there is one. */
+export function chooseNoise(air: AirUniforms, small: boolean) {
+  CHUNKS.city_noise = small ? LOOKED_UP : WORKED_OUT;
+  [CHUNKS.city_mirror_sky, CHUNKS.city_mirror_towers] = small ? PANES.one : PANES.all;
+  if (!small) return null;
+  const lots = new Uint16Array(LOTS * LOTS);
+  for (let i = 0, a = 9; i < lots.length; i++) {
+    a = (Math.imul(a, 1664525) + 1013904223) >>> 0;
+    lots[i] = THREE.DataUtils.toHalfFloat(a / 4294967296);
+  }
+  const t = new THREE.DataTexture(lots, LOTS, LOTS, THREE.RedFormat, THREE.HalfFloatType);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  air.uNoise.value = t;
+  return t;
+}
+
 /** What every surface needs. World axes: x east, y up, z south. Kept short: each shader carries its own copy. */
 export const AIR = /* glsl */ `
 precision highp sampler3D;
@@ -86,8 +126,7 @@ uniform vec3 uNeonAt[4], uNeon[4];
 
 float hash1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
 float hash2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float noise2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y); }
+#include <city_noise>
 float fbm2(vec2 p) { return noise2(p) * .55 + noise2(p * 2.03 + 11.) * .29 + noise2(p * 4.6 + 37.) * .16; }
 
 /** The sky out of focus. */
@@ -146,10 +185,11 @@ ${DOME}
 vec3 sky(vec3 d, float lod) { return dome(d, lod).rgb * (1. + uFlash * 5.) + vec3(.32, .36, .46) * uFlash * uNight; }
 /** Towers standing around, as a window pane would show them; sharp 0 leaves only their shapes. */
 vec3 mirrored(vec3 p, vec3 r, float seen, float sharp) {
-  vec3 s = sky(vec3(r.x, abs(r.y) + .01, r.z), 2.);
+  #include <city_mirror_sky>
   float az = atan(r.x, -r.z) * 9.5 + p.x * .004 - p.z * .003; float k = floor(az), f = fract(az), h = hash1(k + 3.);
   float top = ((1. - seen) * 1.25 + .05) * (.35 + .9 * h), up = r.y / max(length(r.xz), .05), blur = mix(.22, .02, sharp);
   sharp *= smoothstep(420., 60., distance(p, cameraPosition)); float there = smoothstep(top + blur, top - blur, up);
+  #include <city_mirror_towers>
   vec3 wall = mix(vec3(.30, .27, .25), vec3(.16, .19, .23), hash1(k * 7.1)) * mix(.95, .6 + .8 * hash1(k * 3.3), sharp);
   vec2 g = vec2(f * (4. + 5. * h), up * 34.), e = smoothstep(vec2(.12, .16), vec2(.24, .34), fract(g)) * smoothstep(vec2(.9, .92), vec2(.78, .78), fract(g)); float pane = mix(.42, e.x * e.y, sharp);
   vec3 fromSky = uAround[0] * (.55 + .45 * seen) + uSunLight * .08 * max(0., dot(normalize(vec3(-r.x, .2, -r.z)), uSun));

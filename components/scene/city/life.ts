@@ -5,7 +5,10 @@ import { doorAt, hidesDoor } from "./doors";
 import { LAMP_GAP, TRACKS } from "./ground";
 import type { Now } from "../sky/now";
 import { inTower } from "../tour";
+import { json } from "../files";
+import { once } from "../sheet";
 import { unpack } from "../unpack";
+import type { Turn } from "../warm";
 
 /** Everything that moves or grows: traffic, people, trees, lamps and signals. */
 
@@ -38,6 +41,8 @@ export type Life = {
   traffic: Traffic;
   /** Dress everyone for the weather, and the trees for the season */
   setMood(now: Now): void;
+  /** For a phone that is too slow: 0 everyone is out, 3 fewer than half of them, and the plain models a little closer by */
+  shed(level: number): void;
   update(seconds: number, dt: number, camera: THREE.PerspectiveCamera): void;
   dispose(): void;
 };
@@ -48,6 +53,11 @@ class Crowd {
   readonly a: Float32Array;
   readonly b: Float32Array;
   n = 0;
+  /** The first so many stand still, and were sent before */
+  private fixed = 0;
+  private sent = 0;
+  /** The shape that throws their shadows, where that is another one */
+  shade: THREE.InstancedBufferGeometry | null = null;
   private ia: THREE.InstancedBufferAttribute;
   private ib: THREE.InstancedBufferAttribute;
   readonly geometry = new THREE.InstancedBufferGeometry();
@@ -68,8 +78,25 @@ class Crowd {
     g.setIndex(new THREE.BufferAttribute(new Uint16Array(bin, ...part.index), 1));
     g.instanceCount = 0;
   }
-  clear() {
-    this.n = 0;
+  /** A plainer shape for the shadows of the same crowd */
+  shaded(bin: ArrayBuffer, part: Part) {
+    const g = (this.shade = new THREE.InstancedBufferGeometry());
+    g.setAttribute("aPos", new THREE.BufferAttribute(new Int16Array(bin, ...part.position), 4));
+    g.setAttribute("aNor", new THREE.BufferAttribute(new Int8Array(bin, ...part.normal), 4));
+    g.setAttribute("iA", this.ia);
+    g.setAttribute("iB", this.ib);
+    g.setIndex(new THREE.BufferAttribute(new Uint16Array(bin, ...part.index), 1));
+    g.instanceCount = 0;
+    return g;
+  }
+  /** Start over, but for those that stand still; or with them too */
+  clear(all = true) {
+    if (all) this.fixed = this.sent = 0;
+    this.n = this.fixed;
+  }
+  /** All so far stay where they are until the next time everything is cleared */
+  hold() {
+    this.fixed = this.n;
   }
   add(x: number, y: number, z: number, turn: number, b0: number, b1: number, b2: number, b3: number) {
     if (this.n >= this.max) return;
@@ -85,9 +112,13 @@ class Crowd {
   }
   send() {
     this.geometry.instanceCount = this.n;
+    if (this.shade) this.shade.instanceCount = this.n;
+    const { sent } = this;
+    this.sent = this.fixed;
+    if (this.n <= sent) return;
     for (const x of [this.ia, this.ib]) {
       x.clearUpdateRanges();
-      x.addUpdateRange(0, this.n * 4);
+      x.addUpdateRange(sent * 4, (this.n - sent) * 4);
       x.needsUpdate = true;
     }
   }
@@ -251,8 +282,9 @@ function signal(key: number, ax: 0 | 1, time: number) {
 }
 
 type Vehicle = { s: number; v: number; want: number; len: number; model: string; color: [number, number, number]; lane: Lane; brake: number; pull: number; luck: number };
-type Lane = { way: Way; dir: 1 | -1; lat: number; cars: Vehicle[] };
-type Walker = { way: Way; s: number; dir: 1 | -1; lat: number; v: number; phase: number; stride: number; size: number; seed: number; woman: boolean; luck: number };
+/** `owed`: how long ago its cars last took a step, on a phone: see drive */
+type Lane = { way: Way; dir: 1 | -1; lat: number; cars: Vehicle[]; owed: number };
+type Walker = { way: Way; s: number; dir: 1 | -1; lat: number; v: number; phase: number; stride: number; size: number; seed: number; woman: boolean; luck: number; /** as for the lanes */ owed: number };
 
 const PAINTS: [number, number, number][] = [
   [0.62, 0.62, 0.61], [0.62, 0.62, 0.61], [0.025, 0.026, 0.029], [0.025, 0.026, 0.029], [0.16, 0.17, 0.18], [0.16, 0.17, 0.18], [0.34, 0.35, 0.36],
@@ -324,17 +356,16 @@ function leafTexture() {
     x.stroke();
     x.restore();
   }
-  const t = new THREE.CanvasTexture(c);
+  const t = once(new THREE.CanvasTexture(c));
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 4;
   return t;
 }
 
-export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirUniforms, small: boolean): Promise<Life> {
-  const [models, bin] = await Promise.all([
-    fetch("/scene/city/life.json").then((r) => r.json() as Promise<Models>),
-    unpack("/scene/city/life.bin"),
-  ]);
+export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirUniforms, small: boolean, turn: Turn): Promise<Life> {
+  // (all of it at once takes a phone a sixth of a second: there it stops for breath now and then)
+  const rest = () => (small ? turn(() => undefined) : undefined);
+  const [models, bin] = await Promise.all([json<Models>("city/life.json"), unpack("city/life.bin")]);
   const group = new THREE.Group();
   const casters = new THREE.Group();
   const trash: { dispose(): void }[] = [];
@@ -354,8 +385,10 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     trash.push(m);
     return m;
   };
+  await rest();
   const leaf = leafTexture();
   trash.push(leaf);
+  await rest();
   const looks = {
     vehicle: material("vehicle", VEHICLE),
     person: material("person", PERSON),
@@ -382,7 +415,10 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     mesh.frustumCulled = false;
     group.add(mesh);
     if (shadow) {
-      const s = new THREE.Mesh(c.geometry, shadowLooks[look]);
+      // (a phone's shadow map has a dot for every 40 cm: the plain car and the plain person will do)
+      const plain = small && (["sedan", "suv", "hatch", "van"].includes(name) ? models.carfar : name === "man" || name === "woman" ? models.far : null);
+      const s = new THREE.Mesh(plain ? c.shaded(bin, plain) : c.geometry, shadowLooks[look]);
+      if (c.shade) trash.push(c.shade);
       s.frustumCulled = false;
       casters.add(s);
     }
@@ -400,10 +436,17 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
   crowds.treeLeaf = add("treeLeaf", 420 * near, "leaf", models.tree.leaves!);
   crowds.treeWood = add("treeWood", 420 * near, "thing", models.tree);
   crowds.treefarLeaf = add("treefarLeaf", 5200 * near, "leaf", models.treefar.leaves!, false);
+  if (small) {
+    // half of its twigs, for trees half a kilometre away (they are in no order, so half is half everywhere)
+    const { index, ...rest } = models.treefar.leaves!;
+    crowds.treedimLeaf = add("treedimLeaf", 2600, "leaf", { ...rest, index: [index[0], Math.floor(index[1] / 12) * 6] }, false);
+  }
   for (const k of ["hydrant", "bin", "mailbox", "bench", "bollard"]) crowds[k] = add(k, 200, "thing");
   crowds.umbrella = add("umbrella", 420 * near, "thing", undefined, false);
   crowds.lamp = add("lamp", 700, "thing");
   crowds.signal = add("signal", 420, "thing");
+
+  await rest();
 
   /* pools of headlight on the road */
   const beamGeometry = new THREE.InstancedBufferGeometry();
@@ -477,7 +520,7 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
       offsets.forEach((o, i) => {
         lastTram = -1e9;
         // keep right: south side going east, east side going north
-        const lane: Lane = { way, dir, lat: (way.ax === 0 ? -dir : dir) * o, cars: [] };
+        const lane: Lane = { way, dir, lat: (way.ax === 0 ? -dir : dir) * o, cars: [], owed: 0 };
         let s = way.from + rnd() * 20;
         while (s < way.from + way.length) {
           const r = rnd();
@@ -547,6 +590,8 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     }
   };
 
+  await rest();
+
   /* ---- people */
   const walkers: Walker[] = [];
   const busy = (w: Way, s: number) => {
@@ -563,7 +608,7 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     const woman = rnd() < 0.5;
     walkers.push({
       way, s, dir: rnd() < 0.5 ? 1 : -1, lat: (rnd() < 0.5 ? 1 : -1) * (way.half + 2.2 + rnd() * 1.9), v: 1.05 + rnd() * 0.6, phase: rnd() * 6.28,
-      stride: 1, size: (woman ? 0.93 : 1) * (0.95 + rnd() * 0.1), seed: rnd(), woman, luck: rnd(),
+      stride: 1, size: (woman ? 0.93 : 1) * (0.95 + rnd() * 0.1), seed: rnd(), woman, luck: rnd(), owed: 0,
     });
   }
   const stroll = (w: Walker, time: number, dt: number) => {
@@ -578,7 +623,7 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
       if (p > 8.5) go = 0;
     }
     // nobody walks across the way of someone going in
-    const [wx, wz, ix, iz] = air.uWayIn.value.toArray();
+    const { x: wx, y: wz, w: iz } = air.uWayIn.value;
     if (w.way.ax === 0 && Math.abs(w.s - wx) < 2.6) {
       const z = -centre(w.way, w.s) - w.lat - wz;
       const ahead = (wx - w.s) * w.dir;
@@ -592,9 +637,17 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     else if (w.s < a) w.s = a + w.way.length;
   };
 
+  await rest();
+
   /* ---- things that stand still */
   const treeData = new Int16Array(cityBin, ...data.spans.trees);
-  const trees = Array.from({ length: treeData.length / 3 }, (_, i) => ({ x: treeData[i * 3] / 10, z: -treeData[i * 3 + 1] / 10, size: treeData[i * 3 + 2] / 1000, turn: rnd() * 6.28, seed: rnd() })).filter((t) => !inTower(t.x, -t.z, 3) && !hidesDoor(t.x, -t.z)); // nothing grows inside the apartment tower, or before a project's door
+  const planted = Array.from({ length: treeData.length / 3 }, (_, i) => ({ x: treeData[i * 3] / 10, z: -treeData[i * 3 + 1] / 10, size: treeData[i * 3 + 2] / 1000, turn: rnd() * 6.28, seed: rnd() }));
+  const trees: typeof planted = [];
+  for (let i = 0; i < planted.length; i += 600) {
+    trees.push(...planted.slice(i, i + 600).filter((t) => !inTower(t.x, -t.z, 3) && !hidesDoor(t.x, -t.z))); // nothing grows inside the apartment tower, or before a project's door
+    await rest();
+  }
+  await rest();
   const posts: { x: number; z: number; turn: number }[] = [];
   for (const w of ways) {
     for (let i = Math.ceil(w.from / LAMP_GAP); (i + 0.5) * LAMP_GAP < w.from + w.length; i++) {
@@ -651,18 +704,77 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
   /* ---- every frame */
   const frustum = new THREE.Frustum();
   const matrix = new THREE.Matrix4();
-  const ball = new THREE.Sphere();
   const p2 = new THREE.Vector2();
+  const ahead = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const all = Object.values(crowds);
   let raining = false;
   let out = 1;
   let driving = 1;
+  let turnOf = 0;
   // settle the queues before anyone looks
   for (let i = 0; i < 240; i++) for (const l of lanes) drive(l, i * 0.1 - 24, 0.1);
+
+  /** The sides of the view, and how much further out to look */
+  const sides = new Float64Array(24);
+  let wider = 0;
+  const sees = (x: number, z: number, r: number) => {
+    const y = r * 0.5;
+    for (let i = 0; i < 24; i += 4) if (sides[i] * x + sides[i + 1] * y + sides[i + 2] * z + sides[i + 3] < -r - wider) return false;
+    return true;
+  };
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  /** How much further a zoomed lens sees */
+  let zoomed = 1;
+  /* On a phone what stands still is only gone through again once the eye has moved a little; until then a little
+     more of it is drawn than is in view. */
+  const STEP = 3;
+  const TURN = 0.03;
+  const seenFrom = { at: new THREE.Vector3(Infinity), turned: new THREE.Quaternion(), zoomed: 0 };
+  /** How far off a car is drawn in full, moving or parked; and a person */
+  const FULL = small ? [190, 120, 70] : [260, 170, 85];
+  let few = 1;
+  let close = 1;
+
+  /** Cars at the kerb, street furniture, trees, lamps */
+  const standing = () => {
+    for (const c of parked) {
+      const dx = c.x - cx, dz = c.z - cz;
+      const d = Math.sqrt(dx * dx + dz * dz + cy * cy) / zoomed;
+      if (d > (small ? 700 : 1100) || !sees(c.x, c.z, 5)) continue;
+      (d < FULL[1] * close ? crowds[c.model] : crowds.carfar).add(c.x, 0, c.z, c.turn, c.color[0], c.color[1], c.color[2], 0);
+    }
+    const reach = small ? 90 : 190;
+    for (const t of things) {
+      const dx = t.x - cx, dz = t.z - cz;
+      if (dx * dx + dz * dz < reach * reach && sees(t.x, t.z, 2)) crowds[t.model].add(t.x, 0.12, t.z, t.turn, 1, 2, t.tint, 0);
+    }
+    for (const t of trees) {
+      const dx = t.x - cx, dz = t.z - cz;
+      const d = Math.sqrt(dx * dx + dz * dz + cy * cy * 0.25) / zoomed;
+      if (d > 2400 || !sees(t.x, t.z, 9)) continue;
+      if (d < (small ? 60 : 115)) {
+        crowds.treeLeaf.add(t.x, 0.1, t.z, t.turn, t.size, t.seed, 0, 0);
+        crowds.treeWood.add(t.x, 0.1, t.z, t.turn, t.size, 1, 0, 0);
+      } else (small && d > 450 ? crowds.treedimLeaf : crowds.treefarLeaf).add(t.x, 0.1, t.z, t.turn, t.size, t.seed, 0, 0);
+    }
+    for (const l of posts) {
+      const dx = l.x - cx, dz = l.z - cz;
+      if (dx * dx + dz * dz < 810000 && sees(l.x, l.z, 9)) crowds.lamp.add(l.x, 0.1, l.z, l.turn, 1, 0, 0, 0);
+    }
+  };
 
   return {
     group,
     casters,
     traffic,
+    shed(level) {
+      few = [1, 0.75, 0.55, 0.4][level];
+      close = [1, 0.95, 0.88, 0.85][level]; // (the plain cars have no wheels, and no shadow)
+      seenFrom.at.set(Infinity, 0, 0);
+    },
     setMood(now: Now) {
       mood.uCold.value = THREE.MathUtils.smoothstep(10 - now.weather.temp, 0, 8);
       mood.uWarm.value = THREE.MathUtils.smoothstep(now.weather.temp, 17, 25);
@@ -678,32 +790,60 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
     update(time, step, camera) {
       const dt = Math.min(step, 0.06);
       frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      const { x: cx, y: cy, z: cz } = camera.position;
-      const sees = (x: number, z: number, r: number) => {
-        ball.center.set(x, r * 0.5, z);
-        ball.radius = r;
-        return frustum.intersectsSphere(ball);
-      };
+      frustum.planes.forEach((p, i) => sides.set([p.normal.x, p.normal.y, p.normal.z, p.constant], i * 4));
+      ({ x: cx, y: cy, z: cz } = camera.position);
       const tall = 0.5 / Math.tan((camera.fov * Math.PI) / 360); // zoomed lenses see further
-      Object.values(crowds).forEach((c) => c.clear());
+      zoomed = tall * 1.07;
+      if (small) {
+        const stale = seenFrom.at.distanceTo(camera.position) > STEP || seenFrom.turned.angleTo(camera.quaternion) > TURN || Math.abs(zoomed / seenFrom.zoomed - 1) > 0.02;
+        for (const c of all) c.clear(stale);
+        if (stale) {
+          seenFrom.at.copy(camera.position);
+          seenFrom.turned.copy(camera.quaternion);
+          seenFrom.zoomed = zoomed;
+          // the four sides of the view leaned outwards, by more than it may turn or zoom meanwhile
+          wider = STEP;
+          camera.getWorldDirection(ahead);
+          frustum.planes.forEach((p, i) => {
+            side.copy(p.normal).addScaledVector(ahead, i < 4 ? 0.075 : 0).normalize();
+            sides.set([side.x, side.y, side.z, i < 4 ? -side.dot(camera.position) : p.constant], i * 4);
+          });
+          standing();
+          for (const c of all) c.hold();
+          wider = 0;
+          frustum.planes.forEach((p, i) => sides.set([p.normal.x, p.normal.y, p.normal.z, p.constant], i * 4));
+        }
+      } else for (const c of all) c.clear();
       let beam = 0;
       const ba = beamA.array as Float32Array;
 
       earshot = 0;
-      for (const lane of lanes) {
-        if (dt > 0) drive(lane, time, dt);
+      turnOf++;
+      for (let k = 0; k < lanes.length; k++) {
+        const lane = lanes[k];
         const { way, dir } = lane;
+        if (dt > 0) {
+          // On a phone the streets further off take their steps in turn, one in four each time; in between their cars
+          // are drawn rolling on at the speed they have
+          lane.owed += dt;
+          const off = way.ax === 0 ? -cz - way.a[1] : cx - way.a[0];
+          if (!small || Math.abs(off) < 160 || (turnOf + k) % 4 === 0) {
+            drive(lane, time, Math.min(lane.owed, 0.25));
+            lane.owed = 0;
+          }
+        }
         const turn = way.ax === 0 ? (dir > 0 ? Math.PI / 2 : -Math.PI / 2) : dir > 0 ? 0 : Math.PI;
         for (const c of lane.cars) {
           if (c.luck > driving) continue;
-          spot(way, c.s, lane.lat, p2);
+          spot(way, lane.owed ? c.s + c.v * dir * lane.owed : c.s, lane.lat, p2);
           const z = -p2.y;
-          const away = Math.hypot(p2.x - cx, z - cz, cy);
+          const dx = p2.x - cx, dz = z - cz;
+          const away = Math.sqrt(dx * dx + dz * dz + cy * cy);
           if (away < REACH) hear(c, away, p2.x, p2.y, turn, dt > 0);
-          const d = away / (tall * 1.07);
-          if (d > 2600 || !sees(p2.x, z, c.len)) continue;
+          const d = away / zoomed;
+          if (d > (small ? 1600 : 2600) || !sees(p2.x, z, c.len)) continue;
           const long = c.model === "streetcar" || c.model === "bus";
-          const crowd = long || d < 260 ? crowds[c.model] : crowds.carfar;
+          const crowd = long || d < FULL[0] * close ? crowds[c.model] : crowds.carfar;
           crowd.add(p2.x, 0, z, turn, c.color[0], c.color[1], c.color[2], 1 + (c.brake > 0.5 ? 1 : 0));
           if (d < 620 && beam < 700 && air.uLamps.value > 0.02) {
             const o = beam++ * 4;
@@ -717,43 +857,56 @@ export async function createLife(data: CityData, cityBin: ArrayBuffer, air: AirU
       }
       traffic.near.length = earshot;
       for (let i = 0; i < earshot; i++) traffic.near[i] = ears[i].p;
-      beamGeometry.instanceCount = beam;
-      beamA.needsUpdate = true;
-      for (const c of parked) {
-        const d = Math.hypot(c.x - cx, c.z - cz, cy) / (tall * 1.07);
-        if (d > 1100 || !sees(c.x, c.z, 5)) continue;
-        (d < 170 ? crowds[c.model] : crowds.carfar).add(c.x, 0, c.z, c.turn, c.color[0], c.color[1], c.color[2], 0);
+      if (beam || beamGeometry.instanceCount) {
+        beamGeometry.instanceCount = beam;
+        beamA.clearUpdateRanges();
+        beamA.addUpdateRange(0, beam * 4);
+        beamA.needsUpdate = beam > 0;
       }
-      for (const t of things) if (Math.hypot(t.x - cx, t.z - cz) < (small ? 90 : 190) && sees(t.x, t.z, 2)) crowds[t.model].add(t.x, 0.12, t.z, t.turn, 1, 2, t.tint, 0);
+      if (!small) standing();
 
+      const reach = 520 * zoomed;
       for (const w of walkers) {
-        if (w.luck > out) continue;
+        if (w.luck > out * few) continue;
+        if (small) {
+          // (too far away to be seen: they walk on once you come nearer)
+          w.owed += dt;
+          spot(w.way, w.s, w.lat, p2);
+          const dx = p2.x - cx, dz = -p2.y - cz;
+          if (dx * dx + dz * dz + cy * cy > (reach + 60) ** 2) continue;
+          if (w.owed > dt) {
+            const { from, length } = w.way;
+            w.s = from + ((((w.s - from + w.v * w.dir * (w.owed - dt)) % length) + length) % length);
+          }
+          w.owed = 0;
+        }
         if (dt > 0) stroll(w, time, dt);
         spot(w.way, w.s, w.lat, p2);
+        if (small) {
+          const dx = p2.x - cx, dz = -p2.y - cz;
+          if (dx * dx + dz * dz + cy * cy > reach * reach || !sees(p2.x, -p2.y, 6)) continue;
+        }
         const door = w.way.ax === 0 ? doorAt(p2.x, p2.y, 6) ?? (doorAt(p2.x, p2.y - Math.sign(w.lat) * 5, 6) ? null : undefined) : undefined;
         // (someone who would be walking inside the house, behind the portal)
         if (door === null) continue;
         // round a portal, not through it
         if (door) p2.y -= door[2] * Math.max(0, 1.1 - (door[1] - p2.y) * door[2]) * THREE.MathUtils.smoothstep(6 - Math.abs(p2.x - door[0]), 0, 3.4);
         const z = -p2.y;
-        const d = Math.hypot(p2.x - cx, z - cz, cy) / (tall * 1.07);
+        const dx = p2.x - cx, dz = z - cz;
+        const d = Math.sqrt(dx * dx + dz * dz + cy * cy) / zoomed;
         if (d > 520 || !sees(p2.x, z, 2)) continue;
         const turn = w.way.ax === 0 ? (w.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : w.dir > 0 ? 0 : Math.PI;
-        const crowd = d < 85 ? (w.woman ? crowds.woman : crowds.man) : crowds.far;
+        const crowd = d < FULL[2] * close ? (w.woman ? crowds.woman : crowds.man) : crowds.far;
         crowd.add(p2.x, 0.12, z, turn, w.phase, w.stride, w.size, w.seed);
         if (raining && w.seed < 0.7) crowds.umbrella.add(p2.x, 0.12, z, turn, w.size, 3, 0, w.seed);
       }
-      for (const t of trees) {
-        const d = Math.hypot(t.x - cx, t.z - cz, cy * 0.5) / (tall * 1.07);
-        if (d > 2400 || !sees(t.x, t.z, 9)) continue;
-        if (d < (small ? 60 : 115)) {
-          crowds.treeLeaf.add(t.x, 0.1, t.z, t.turn, t.size, t.seed, 0, 0);
-          crowds.treeWood.add(t.x, 0.1, t.z, t.turn, t.size, 1, 0, 0);
-        } else crowds.treefarLeaf.add(t.x, 0.1, t.z, t.turn, t.size, t.seed, 0, 0);
+      for (const l of lights) {
+        const dx = l.x - cx, dz = l.z - cz;
+        if (dx * dx + dz * dz < 810000 && sees(l.x, l.z, 7)) crowds.signal.add(l.x, 0.1, l.z, l.turn, 1, 0, signal(l.key, l.ax, time), 0);
       }
-      for (const l of posts) if (Math.hypot(l.x - cx, l.z - cz) < 900 && sees(l.x, l.z, 9)) crowds.lamp.add(l.x, 0.1, l.z, l.turn, 1, 0, 0, 0);
-      for (const l of lights) if (Math.hypot(l.x - cx, l.z - cz) < 900 && sees(l.x, l.z, 7)) crowds.signal.add(l.x, 0.1, l.z, l.turn, 1, 0, signal(l.key, l.ax, time), 0);
-      Object.values(crowds).forEach((c) => c.send());
+      // before the first picture: one of each kind, deep under the ground, so that no shader waits for its first sight
+      if (!time && !step) for (const c of all) if (!c.n) c.add(0, -900, 0, 0, 1, 1, 1, 1);
+      for (const c of all) c.send();
     },
     dispose: () => trash.forEach((t) => t.dispose()),
   };

@@ -1,5 +1,8 @@
 import * as THREE from "three";
+import { json } from "./files";
+import type { Pictures } from "./pictures";
 import { unpack } from "./unpack";
+import type { Turn } from "./warm";
 
 /**
  * The visitor's own hands. The left one turns the window's lever and pushes the
@@ -15,7 +18,7 @@ import { unpack } from "./unpack";
  * taking the hand back out of sight.
  */
 
-const BASE = "/scene/hand/";
+const BASE = "hand/";
 type Span = [offset: number, count: number];
 type Pose = "relaxed" | "reach" | "grip" | "hook" | "cup" | "push";
 type HandInfo = {
@@ -88,14 +91,16 @@ const PUSH: Arm = { shoulder: new THREE.Vector3(-0.06, -0.19, 0.03), pole: new T
 const smooth = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
 /** The finest lines of the skin: a net of little cells, as which way it faces */
-function pores(): THREE.DataTexture {
+async function pores(turn: Turn): Promise<THREE.DataTexture> {
   const n = 128;
   const cells = 11;
   let seed = 11;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const spots = Array.from({ length: cells * cells }, () => [rand() * 0.9, rand() * 0.9]);
   const h = new Float32Array(n * n);
-  for (let y = 0; y < n; y++)
+  for (let y = 0; y < n; y++) {
+    // (a few rows at a time: this is slow work for a phone)
+    if (y % 16 === 15) await turn(() => undefined);
     for (let x = 0; x < n; x++) {
       const [u, v] = [(x / n) * cells, (y / n) * cells];
       let [a, b] = [9, 9];
@@ -109,6 +114,7 @@ function pores(): THREE.DataTexture {
         }
       h[y * n + x] = Math.min(1, (b - a) * 3.2);
     }
+  }
   const out = new Uint8Array(n * n * 4).fill(255);
   for (let y = 0; y < n; y++)
     for (let x = 0; x < n; x++) {
@@ -126,13 +132,32 @@ function pores(): THREE.DataTexture {
   return t;
 }
 
-/** `knitAt` is the address of a knitted normal map, for the sleeve; `right` makes it a right hand; `sun` is the sun that falls into the room. */
-export async function createHand(knitAt: string | null, right = false, sun?: Sunbeam): Promise<Hand> {
-  const [info, bin, knitMap] = await Promise.all([
-    fetch(BASE + "hand.json").then((r) => r.json() as Promise<HandInfo>),
+/** What both hands are made from, fetched once: the model, the skin's two pictures, and a knitted normal map for the sleeve, `knitAt` */
+export async function fetchHands(pictures: Pictures, knitAt: string | null, turn: Turn) {
+  const fine = (t: THREE.Texture) => void (t.anisotropy = 4);
+  const [info, bin, knit, relief, colour] = await Promise.all([
+    json<HandInfo>(BASE + "hand.json"),
     unpack(BASE + "hand.bin"),
-    knitAt ? new THREE.TextureLoader().loadAsync(knitAt).catch(() => null) : null,
+    knitAt
+      ? pictures
+          .load(knitAt, (t) => {
+            t.wrapS = t.wrapT = THREE.RepeatWrapping;
+            t.anisotropy = 4;
+          })
+          .catch(() => null)
+      : null,
+    pictures.load(BASE + "skin-relief.webp", fine),
+    pictures.load(BASE + "skin-colour.webp", (t) => {
+      fine(t);
+      t.colorSpace = THREE.SRGBColorSpace;
+    }),
   ]);
+  return { info, bin, knit, relief, colour, grain: await pores(turn) };
+}
+export type Made = Awaited<ReturnType<typeof fetchHands>>;
+
+/** `right` makes it a right hand; `sun` is the sun that falls into the room. */
+export function createHand({ info, bin, knit: knitMap, relief, colour, grain }: Made, right = false, sun?: Sunbeam): Hand {
   const trash: { dispose(): void }[] = [];
 
   /* ------------------------------------------------------------ skeleton */
@@ -152,18 +177,7 @@ export async function createHand(knitAt: string | null, right = false, sun?: Sun
   trash.push(skeleton);
 
   /* ------------------------------------------------------------ surfaces */
-  const [relief, colour] = await Promise.all(
-    ["skin-relief.webp", "skin-colour.webp"].map((f) =>
-      new THREE.TextureLoader().loadAsync(BASE + f).then((t) => {
-        t.anisotropy = 4;
-        trash.push(t);
-        return t;
-      })
-    )
-  );
-  colour.colorSpace = THREE.SRGBColorSpace;
-  const grain = pores();
-  trash.push(grain);
+  trash.push(relief, colour, grain);
   /** Which of the hand's shapes it has now: open, and each of the poses it was shaped for */
   const shapes = { value: new THREE.Vector4(1, 0, 0, 0) };
   const lit = { value: new THREE.Vector2(1, 0) };
@@ -218,12 +232,7 @@ export async function createHand(knitAt: string | null, right = false, sun?: Sun
   );
   const nail = dress(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.38, specularIntensity: 0.8 }), "", "", {}, [["#include <lights_fragment_end>", "#include <lights_fragment_end>\nreflectedLight.indirectDiffuse *= .86; reflectedLight.indirectSpecular *= .7;"]], "hand-nail");
   const knit = knitMap;
-  if (knit) {
-    knit.wrapS = knit.wrapT = THREE.RepeatWrapping;
-    knit.anisotropy = 4;
-    knit.needsUpdate = true;
-    trash.push(knit);
-  }
+  if (knit) trash.push(knit);
   const sleeve = dress(
     new THREE.MeshPhysicalMaterial({ color: 0x2b2e35, roughness: 0.96, specularIntensity: 0.4, normalMap: knit, sheen: 0.35, sheenColor: new THREE.Color(0x666a74), sheenRoughness: 0.7 }),
     "attribute vec2 shade; varying vec2 vShade; varying vec2 vKnit;",

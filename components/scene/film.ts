@@ -64,16 +64,26 @@ const FOCUS = /* glsl */ `
   float blurAt(float z) { return blurSize * soft * clamp((.6 - focus / abs(z)) * 2., 0., 1.); }
 `;
 
-export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane: Pane) {
+export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane: Pane, small = false) {
   const half = { type: THREE.HalfFloatType, depthBuffer: false } as const;
   const main = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples });
   main.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
-  const rough = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false, format: THREE.RedFormat });
-  const shade = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false, format: THREE.RedFormat });
+  // On a phone the shade where things meet is worked out for one dot in sixteen, each with how far away it was, and
+  // laid on the full picture only where the distance is the same: cheaper than half its size, and its edges are sharper.
+  const dull = small ? ({ depthBuffer: false, format: THREE.RGFormat, type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter } as const) : ({ depthBuffer: false, format: THREE.RedFormat } as const);
+  const rough = new THREE.WebGLRenderTarget(4, 4, dull);
+  const shade = new THREE.WebGLRenderTarget(4, 4, dull);
+  // and the city outside the window, which is out of focus from the desk, is drawn at half the size, by itself
+  // (with its samples too: trees and railings let the light through by how many of them they cover)
+  const afar = small ? new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 2, resolveDepthBuffer: false }) : null;
   const ready = new THREE.WebGLRenderTarget(4, 4, half);
   const blur = new THREE.WebGLRenderTarget(4, 4, half);
-  const levels = Array.from({ length: 5 }, () => new THREE.WebGLRenderTarget(4, 4, half));
-  const ups = Array.from({ length: 4 }, () => new THREE.WebGLRenderTarget(4, 4, half));
+  // The glow: smaller and smaller pictures, then back up again. Nine little pictures are nine times a phone's chip has to
+  // set itself up: there one picture is made, the chip itself makes the smaller ones of it, and one more puts them together.
+  const levels = small
+    ? [new THREE.WebGLRenderTarget(4, 4, { ...half, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })]
+    : Array.from({ length: 5 }, () => new THREE.WebGLRenderTarget(4, 4, half));
+  const ups = Array.from({ length: small ? 1 : 4 }, () => new THREE.WebGLRenderTarget(4, 4, half));
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const plane = new THREE.PlaneGeometry(2, 2);
   const pass = (fragmentShader: string, uniforms: Record<string, { value: unknown }>, vertexShader = "out vec2 v; void main() { v = uv; gl_Position = vec4(position.xy, 0., 1.); }") => {
@@ -103,24 +113,37 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
     }
     void main() {
       vec2 c = (floor(v / px) + .5) * px; // the middle of a full size pixel, or neighbours get mixed up
-      float z0 = depthAt(c); color = vec4(1.); if (z0 < 0. || z0 > far_) return;
+      float z0 = depthAt(c); color = vec4(1.${small ? ", z0, 0., 1." : ""}); if (z0 < 0. || z0 > far_) return;
       vec3 p = at(c); if (indoors(p)) return;
       vec3 r1 = at(c + vec2(px.x, 0.)), l1 = at(c - vec2(px.x, 0.)), u1 = at(c + vec2(0., px.y)), d1 = at(c - vec2(0., px.y));
       vec3 dx = abs(r1.z - p.z) < abs(p.z - l1.z) ? r1 - p : p - l1, dy = abs(u1.z - p.z) < abs(p.z - d1.z) ? u1 - p : p - d1; vec3 n = normalize(cross(dx, dy));
       float reach = clamp(.02 * z0 + .9, .9, 5.), size = reach / (z0 * uCity.w * 2.); // share of the picture's height
-      size = min(size, .16); float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))), jig = fract(turn * 7.13);
+      size = min(size, .16); ${
+        // (sixteen turns and four starts, each once in every four by four dots: smoothing over those leaves no pattern)
+        small
+          ? "ivec2 f = ivec2(gl_FragCoord.xy); float turn = 6.2831853 * float((((f.x + f.y) & 3) << 2) + (f.x & 3)) / 16., jig = (float((f.y - f.x) & 3) + .5) / 4.;"
+          : "float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))), jig = fract(turn * 7.13);"
+      }
       float sum = 0.; vec2 shape = vec2(px.x / px.y, 1.);
-      for (int i = 0; i < 12; i++) {
-        float k = (float(i) + jig) / 12., a = turn + float(i) * 2.39996; vec2 q = (floor((c + vec2(cos(a), sin(a)) * shape * size * (k * k * .95 + .03)) / px) + .5) * px;
+      for (int i = 0; i < ${small ? 8 : 12}; i++) {
+        float k = (float(i) + jig) / ${small ? 8 : 12}., a = turn + float(i) * 2.39996; vec2 q = (floor((c + vec2(cos(a), sin(a)) * shape * size * (k * k * .95 + .03)) / px) + .5) * px;
         if (q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1.) continue; float zq = depthAt(q); if (zq < 0.) continue; vec3 w = vec3((q * 2. - 1.) * uCity.zw * zq, -zq); if (indoors(w)) continue; w -= p; float d2 = dot(w, w);
         sum += max(0., dot(w, n) - .012 * z0 * .25 - .02) / (d2 + .02 * reach) * smoothstep(reach * reach, reach * reach * .25, d2) * reach;
       }
-      float o = clamp(1. - sum * .30, .12, 1.); color = vec4(mix(o, 1., smoothstep(far_ * .5, far_, z0)));
+      float o = clamp(1. - sum * ${small ? ".45" : ".30"}, .12, 1.); o = mix(o, 1., smoothstep(far_ * .5, far_, z0)); color = vec4(o${small ? ", z0, 0., 1." : ""});
     }`,
     { ...lens, px: { value: new THREE.Vector2() }, far_: { value: 520 }, visit: { value: 0 } }
   );
   const smooth = pass(
-    /* glsl */ `${DEPTH} uniform sampler2D map; uniform vec2 px;
+    small
+      ? /* glsl */ `${DEPTH} uniform sampler2D map; uniform vec2 px;
+    void main() {
+      // (four by four dots have their middle at a corner between dots: how far away it is there is what is kept)
+      vec2 c = v + .5 * px; float z = depthAt(c); color = vec4(1., z, 0., 1.); if (z < 0.) return; float s = 0., w = 0.; ivec2 at = ivec2(gl_FragCoord.xy), last = textureSize(map, 0) - 1;
+      for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) { vec2 m = texelFetch(map, clamp(at + ivec2(x, y), ivec2(0), last), 0).rg; float k = exp(-abs(m.g - z) / (z * .02 + .05)) + 1e-4; s += m.r * k; w += k; }
+      color.r = s / w;
+    }`
+      : /* glsl */ `${DEPTH} uniform sampler2D map; uniform vec2 px;
     void main() {
       float z = depthAt(v); if (z < 0.) { color = vec4(1.); return; } float s = 0., w = 0.;
       for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) { vec2 q = v + (vec2(x, y) - .5) * px; float k = exp(-abs(depthAt(q) - z) / (z * .02 + .05)) + 1e-4; s += texture(map, q).r * k; w += k; }
@@ -157,7 +180,7 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
         if (max(max(texture(map, v + vec2(px.x, 0.)).a, texture(map, v - vec2(px.x, 0.)).a), max(texture(map, v + vec2(0., px.y)).a, texture(map, v - vec2(0., px.y)).a)) < .25 * most) { color = vec4(m.rgb, 1.); return; }
         me = most;
       } else { w = 1. + min(dot(m.rgb, vec3(.12)), 1.5); sum = m.rgb * w; }
-      int rings = int(clamp(ceil(me / 1.15), 2., 4.));
+      int rings = int(clamp(ceil(me / ${small ? "1.5" : "1.15"}), 2., 4.));
       for (int r = 1; r <= rings; r++) {
         float n = float(r * 6), a = 6.2831853 / n; mat2 turn = mat2(cos(a), sin(a), -sin(a), cos(a)); vec2 d = vec2(cos(a * .5), sin(a * .5)) * me * float(r) / float(rings);
         for (int i = 0; i < r * 6; i++) { vec4 s = texture(map, v + d * px); float k = smoothstep(.5, .9, s.a / me) * (1. + min(dot(s.rgb, vec3(.12)), 1.5)); sum += s.rgb * k; w += k; d = turn * d; }
@@ -176,11 +199,21 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
     { map: { value: ready.texture as THREE.Texture }, px: { value: new THREE.Vector2() }, first: { value: 0 } }
   );
   const up = pass(
-    `uniform sampler2D map, base; uniform vec2 px; void main() {
+    small
+      ? /* glsl */ `uniform sampler2D map;
+     // the two finer ones softly; the coarse ones smoothly, or their dots would show as facets
+     vec3 near_(int l) { vec2 e = 1.25 / vec2(textureSize(map, l)); float k = float(l); vec3 c = vec3(0.); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += textureLod(map, v + vec2(x, y) * e, k).rgb * float((2 - abs(x)) * (2 - abs(y))); return c / 16.; }
+     vec3 wide(int l) {
+       vec2 s = vec2(textureSize(map, l)), p = v * s - .5, f = fract(p); p -= f - .5; vec2 a = (1. - f) * (1. - f) * (1. - f) / 6., b = (4. - 6. * f * f + 3. * f * f * f) / 6., d = f * f * f / 6., g = a + b;
+       vec2 lo = (p - 1. + b / g) / s, hi = (p + 1. + d / (1. - g)) / s; float k = float(l);
+       return mix(mix(textureLod(map, hi, k).rgb, textureLod(map, vec2(lo.x, hi.y), k).rgb, g.x), mix(textureLod(map, vec2(hi.x, lo.y), k).rgb, textureLod(map, lo, k).rgb, g.x), g.y);
+     }
+     void main() { color = vec4(textureLod(map, v, 0.).rgb * .38 + near_(1) * .236 + near_(2) * .146 + wide(3) * .09 + wide(4) * .075 + wide(5) * .073, 1.); }`
+      : `uniform sampler2D map, base; uniform vec2 px; void main() {
        vec3 c = texture(map, v).rgb * 4.; c += (texture(map, v + vec2(px.x, 0.)).rgb + texture(map, v - vec2(px.x, 0.)).rgb + texture(map, v + vec2(0., px.y)).rgb + texture(map, v - vec2(0., px.y)).rgb) * 2.;
        c += texture(map, v + px).rgb + texture(map, v - px).rgb + texture(map, v + vec2(px.x, -px.y)).rgb + texture(map, v + vec2(-px.x, px.y)).rgb;
        color = vec4(mix(texture(base, v).rgb, c / 16., .62), 1.); }`,
-    { map: { value: levels[1].texture as THREE.Texture }, base: { value: levels[2].texture as THREE.Texture }, px: { value: new THREE.Vector2() } }
+    { map: { value: levels[0].texture as THREE.Texture }, base: { value: levels[0].texture as THREE.Texture }, px: { value: new THREE.Vector2() } }
   );
 
   const out = pass(
@@ -204,9 +237,9 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
      vec3 drops(vec2 p, float amount) {
        vec3 sum = vec3(0.);
        for (int k = 0; k < 3; k++) {
-         float cell = k == 0 ? .021 : k == 1 ? .0115 : .0066; vec2 g = p / cell + float(k) * 17.3, i = floor(g); float a = h(i + 3.1);
+         float cell = k == 0 ? .021 : k == 1 ? .0115 : .0066; vec2 g = p / cell + float(k) * 17.3, i = floor(g); float a = h(i + 3.1); if (a > .10 + .42 * amount) continue;
          float life = fract(time * .035 * (.6 + a) + a * 9.); float grow = smoothstep(0., .25, life) * smoothstep(1., .93, life);
-         vec2 at = .5 + (vec2(h(i + 7.7), h(i + 1.3)) - .5) * .5; if (a > .10 + .42 * amount) continue; vec2 d = fract(g) - at; d.y *= .86; sum += bead(d, (.12 + .24 * h(i + 5.5)) * grow + .001) * (1. - sum.z);
+         vec2 at = .5 + (vec2(h(i + 7.7), h(i + 1.3)) - .5) * .5; vec2 d = fract(g) - at; d.y *= .86; sum += bead(d, (.12 + .24 * h(i + 5.5)) * grow + .001) * (1. - sum.z);
        }
        for (int k = 0; k < 2; k++) {
          float w = k == 0 ? .052 : .031; float c = floor(p.x / w + float(k) * .37), a = h(vec2(c, 9. + float(k))); if (a > .12 + .6 * amount) continue;
@@ -218,6 +251,30 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
          sum = mix(sum, s, trail);
        }
        return sum;
+     }
+     ${
+       small
+         ? `float shadeAt(vec2 v, float own) {
+       ivec2 all = textureSize(shadeMap, 0), last = all - 1; vec2 t = v * vec2(all) - 1., b = floor(t), f = t - b; float s = 0., w = 0.;
+       for (int i = 0; i < 4; i++) { ivec2 o = ivec2(i & 1, i >> 1); vec2 m = texelFetch(shadeMap, clamp(ivec2(b) + o, ivec2(0), last), 0).rg; float k = (o.x > 0 ? f.x : 1. - f.x) * (o.y > 0 ? f.y : 1. - f.y) / (1. + 60. * abs(m.g - own) / (own + 1.)) + 1e-5; s += m.r * k; w += k; }
+       return s / w;
+     }`
+         : "float shadeAt(vec2 v, float own) { return texture(shadeMap, v).r; }"
+     }
+     ${
+       small
+         ? /* glsl */ `/* Drawn at fewer dots than the screen is given, the picture is stretched over them here, and its edges drawn together
+        again: each dot is moved away from its four neighbours, by as much as they leave room for, so that nothing rings. */
+     uniform float crisp; const vec3 LUMA = vec3(.3, .55, .15);
+     vec3 fold(vec3 c) { return c / (1. + dot(c, LUMA)); }
+     vec3 crisper(vec3 c, float what, vec2 q) {
+       vec2 e = 1. / size; vec4 a = texture(map, q - vec2(0., e.y)), b = texture(map, q - vec2(e.x, 0.)), d = texture(map, q + vec2(e.x, 0.)), f = texture(map, q + vec2(0., e.y));
+       if (abs(a.a - what) + abs(b.a - what) + abs(d.a - what) + abs(f.a - what) > .05) return c;
+       vec3 m = fold(c), a1 = fold(a.rgb), b1 = fold(b.rgb), d1 = fold(d.rgb), f1 = fold(f.rgb), lo = min(m, min(min(a1, b1), min(d1, f1))), hi = max(m, max(max(a1, b1), max(d1, f1)));
+       vec3 room = sqrt(clamp(min(lo, 1. - hi) / max(hi, 1e-4), 0., 1.)); float k = -crisp * min(room.r, min(room.g, room.b));
+       m = clamp((m + k * (a1 + b1 + d1 + f1)) / (1. + 4. * k), 0., .98); return m / max(1. - dot(m, LUMA), .02);
+     }`
+         : ""
      }
      void main() {
        vec2 q = v; float wet = 0., white = 0.;
@@ -237,7 +294,7 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
            }
          }
        }
-       vec3 c = texture(map, q).rgb, back = vec3(0.); float hole = 0., screen = 0., behind = 0., own = depthAt(v); if (own > 0. && shaded > .5) c *= mix(1., texture(shadeMap, v).r, hollow);
+       ${small ? "vec4 here = texture(map, q); vec3 c = crisp > 0. ? crisper(here.rgb, here.a, q) : here.rgb," : "vec3 c = texture(map, q).rgb,"} back = vec3(0.); float hole = 0., screen = 0., behind = 0., own = depthAt(v); if (own > 0. && shaded > .5) c *= mix(1., shadeAt(v, own), hollow);
        if (uRoom.x > 0.) {
          float what = texture(map, v).a, city = clamp(1. - abs(what - 2.), 0., 1.); hole = clamp(what < 1. ? 1. - what : what - 2., 0., 1.); screen = step(what, 1.);
          vec3 s = texture(softMap, q).rgb; float far = smoothstep(.2, 1.1, blurAt(1e4)) * (1. - wet);
@@ -267,14 +324,18 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
     {
       ...lens, map: { value: main.texture }, glow: { value: ups[0].texture as THREE.Texture }, softMap: { value: blur.texture }, shadeMap: { value: shade.texture },
       exposure: { value: 1 }, time: { value: 0 }, bloom: { value: 0.07 }, dim: { value: 1 }, rich: { value: 0 }, rain: { value: 0 }, frost: { value: 0 }, open: { value: 0 }, gleam: { value: 0 }, shaded: { value: 1 }, hollow: { value: 1 },
-      size: { value: new THREE.Vector2(1, 1) },
+      size: { value: new THREE.Vector2(1, 1) }, ...(small && { crisp: { value: 0 } }),
       uPane: { value: new THREE.Vector4(pane.x0, pane.x1, pane.y0, pane.y1) }, uPaneZ: { value: new THREE.Vector2(pane.z, pane.mullion) },
-      small: { value: levels[4].texture }, key: { value: 0.3 }, give: { value: 0.5 },
+      small: { value: levels[levels.length - 1].texture }, key: { value: 0.3 }, give: { value: 0.5 },
     },
     // like any camera, it opens up for dark scenes and closes for bright ones, but only part of the way
     `out vec2 v; flat out float auto_; uniform sampler2D small; uniform float key, give;
+     ${
+       // a little of what is around each spot too, as the glow on bigger screens has it: or a dark board in a bright street counts for too much
+       small ? "vec3 metered(vec2 q) { vec2 e = .88 / vec2(textureSize(small, 4)), f = vec2(e.x, -e.y); return (textureLod(small, q + e, 4.) + textureLod(small, q - e, 4.) + textureLod(small, q + f, 4.) + textureLod(small, q - f, 4.)).rgb * .25; }" : ""
+     }
      void main() {
-       float sum = 0., w = 0.; for (int y = 0; y < 5; y++) for (int x = 0; x < 7; x++) { vec2 q = (vec2(x, y) + .5) / vec2(7., 5.); float k = .5 + q.y * 0. + (1. - abs(q.x - .5)) * (1. - abs(q.y - .45)); vec3 c = textureLod(small, q, 0.).rgb; sum += log(max(dot(c, vec3(.2126, .7152, .0722)), 1e-4)) * k; w += k; }
+       float sum = 0., w = 0.; for (int y = 0; y < 5; y++) for (int x = 0; x < 7; x++) { vec2 q = (vec2(x, y) + .5) / vec2(7., 5.); float k = .5 + q.y * 0. + (1. - abs(q.x - .5)) * (1. - abs(q.y - .45)); vec3 c = ${small ? "metered(q)" : "textureLod(small, q, 0.).rgb"}; sum += log(max(dot(c, vec3(.2126, .7152, .0722)), 1e-4)) * k; w += k; }
        auto_ = clamp(pow(key / exp(sum / w), give), .62, 2.3); v = uv; gl_Position = vec4(position.xy, 0., 1.); }`
   );
 
@@ -292,6 +353,16 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
   beyond.frustumCulled = false;
   beyond.renderOrder = -2;
   marks.add(beyond);
+  // the same, with the city that was drawn by itself
+  const hung = new THREE.Mesh(plane, new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, transparent: true, depthWrite: false, depthFunc: THREE.LessDepth, blending: THREE.NoBlending, toneMapped: false,
+    uniforms: { map: { value: afar?.texture ?? null } },
+    vertexShader: "out vec2 v; void main() { v = uv; gl_Position = vec4(position.xy, 1., 1.); }",
+    fragmentShader: "uniform sampler2D map; in vec2 v; out vec4 color; void main() { color = vec4(texture(map, v).rgb, 2.); }",
+  }));
+  hung.frustumCulled = false;
+  hung.renderOrder = -2;
+  if (afar) marks.add(hung);
   const card = (onCity: boolean) => {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(12), 3));
@@ -335,6 +406,14 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
   };
   return {
     target: main,
+    /** Phones only: a smaller picture for the city while it is out of focus (see `hang`), and whether it would be at this softness */
+    afar,
+    blurred: (soft: number) => !!afar && lens.blurSize.value * soft > 1.5,
+    /** Whether the city beyond the room is that smaller picture, or was drawn in the big one */
+    hang(far: boolean) {
+      hung.visible = far;
+      beyond.visible = !far;
+    },
     /** To be put in the room, on the layer of its glass; only to be seen while the room has its part of the depth to itself */
     marks,
     /** Where the holes are: [the display, the note], each or none */
@@ -362,13 +441,18 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
       ...([[hollow, rough], [smooth, shade], [prepare, ready], [defocus, blur], [down, levels[0]], [up, ups[0]]] as const).map(([p, target]): Job => ({ scene: p.scene, camera, target })),
       { scene: out.scene, camera, target: null },
     ] as Job[],
-    resize(w: number, h: number) {
+    /** In dots; `wide` how many of them across the screen itself gets, where that is more; `page` the page's own width */
+    resize(w: number, h: number, wide = w, page = w) {
+      if (out.uniforms.crisp) out.uniforms.crisp.value = wide > w * 1.02 ? 0.1 + 0.08 * Math.min(1, (wide / w - 1) / 0.6) : 0;
       main.setSize(w, h);
       const hw = Math.max(2, w >> 1);
       const hh = Math.max(2, h >> 1);
-      [rough, shade, ready, blur].forEach((t) => t.setSize(hw, hh));
-      let x = hw;
-      let y = hh;
+      const [sw, sh] = small ? [Math.max(2, hw >> 1), Math.max(2, hh >> 1)] : [hw, hh];
+      [rough, shade].forEach((t) => t.setSize(sw, sh));
+      [ready, blur, afar].forEach((t) => t?.setSize(hw, hh));
+      // (the glow keeps its breadth on the page however sharp the picture is)
+      let x = small ? Math.round(page * 0.75) : hw;
+      let y = small ? Math.round((page * 0.75 * h) / w) : hh;
       levels.forEach((l, i) => {
         x = Math.max(2, x >> 1);
         y = Math.max(2, y >> 1);
@@ -376,7 +460,7 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
         ups[i]?.setSize(x, y);
       });
       (out.uniforms.size.value as THREE.Vector2).set(w, h);
-      (smooth.uniforms.px.value as THREE.Vector2).set(1 / hw, 1 / hh);
+      (smooth.uniforms.px.value as THREE.Vector2).set(1 / sw, 1 / sh);
       (hollow.uniforms.px.value as THREE.Vector2).set(1 / w, 1 / h);
       (defocus.uniforms.px.value as THREE.Vector2).set(1 / hw, 1 / hh);
       (prepare.uniforms.size.value as THREE.Vector2).set(w, h);
@@ -399,17 +483,19 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
         draw(smooth, shade);
       }
       (prepare.uniforms.paper.value as THREE.Color).copy(s.paper);
-      draw(prepare, ready);
+      // (with everything in focus a phone makes the glow from the picture itself)
+      const straight = small && s.soft <= 0;
+      if (!straight) draw(prepare, ready);
       if (s.soft > 0) draw(defocus, blur);
-      let from: THREE.WebGLRenderTarget = ready;
+      let from: THREE.WebGLRenderTarget = straight ? main : ready;
       levels.forEach((l, i) => {
         down.uniforms.map.value = from.texture;
-        (down.uniforms.px.value as THREE.Vector2).set(1 / from.width, 1 / from.height);
+        (down.uniforms.px.value as THREE.Vector2).set(1 / from.width, 1 / from.height).multiplyScalar(straight ? 2 : 1);
         down.uniforms.first.value = i === 0 ? 1 : 0;
         draw(down, l);
         from = l;
       });
-      for (let i = 3; i >= 0; i--) {
+      for (let i = ups.length - 1; i >= 0; i--) {
         up.uniforms.map.value = from.texture;
         up.uniforms.base.value = levels[i].texture;
         (up.uniforms.px.value as THREE.Vector2).set(1 / from.width, 1 / from.height);
@@ -433,7 +519,7 @@ export function createFilm(renderer: THREE.WebGLRenderer, samples: number, pane:
       renderer.autoClear = auto;
     },
     dispose() {
-      [main, rough, shade, ready, blur, ...levels, ...ups, plane, hollow.material, smooth.material, prepare.material, defocus.material, down.material, up.material, out.material, beyond.material, ...cards.flatMap((c) => [c.geometry, c.material])].forEach((x) => x.dispose());
+      [main, rough, shade, ready, blur, ...(afar ? [afar] : []), ...levels, ...ups, plane, hollow.material, smooth.material, prepare.material, defocus.material, down.material, up.material, out.material, beyond.material, hung.material, ...cards.flatMap((c) => [c.geometry, c.material])].forEach((x) => x.dispose());
     },
   };
 }

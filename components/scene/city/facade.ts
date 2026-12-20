@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { AIR, MIRROR } from "./air";
+import { once } from "../sheet";
 import { BRICK, CONCRETE, PANEL, STONE, SURFACE } from "./surfaces";
 
 /**
@@ -135,7 +136,7 @@ export function shopSigns(fonts: string[]) {
     g.font = `${size}px ${face}`;
     g.fillText(word, x, y + size * 0.05);
   });
-  const t = new THREE.CanvasTexture(c);
+  const t = once(new THREE.CanvasTexture(c));
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 8;
   return t;

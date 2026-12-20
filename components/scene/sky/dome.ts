@@ -192,6 +192,7 @@ export function createDome(renderer: THREE.WebGLRenderer, noise: THREE.Data3DTex
     renderer.state.unbindTexture();
   };
   const drift = new THREE.Vector2(3, 8);
+  let turnOf = false;
   return {
     get a() { return maps[order[0]].texture; },
     get b() { return maps[order[1]].texture; },
@@ -212,7 +213,7 @@ export function createDome(renderer: THREE.WebGLRenderer, noise: THREE.Data3DTex
       softUniforms.uNight.value = night;
       small_(soft, softScene);
       shadeUniforms.uSun.value.copy(sun);
-      if (frame++ % 6 === 0) small_(shade, shadeScene);
+      if (frame++ % (small ? 12 : 6) === 0) small_(shade, shadeScene);
     },
     set(l: Light) {
       const w = l.now.weather;
@@ -246,7 +247,8 @@ export function createDome(renderer: THREE.WebGLRenderer, noise: THREE.Data3DTex
       const cloud = uniforms.uCloud.value;
       cloud.z += drift.x * dt;
       cloud.w += drift.y * dt;
-      if (dt <= 0) return;
+      // (clouds take minutes to change: a phone paints a strip at every second picture)
+      if (dt <= 0 || (small && (turnOf = !turnOf))) return;
       strips(maps[order[2]], strip, 1);
       if (++strip < STRIPS) return;
       strip = 0;

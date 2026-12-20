@@ -80,6 +80,10 @@ downtown.
   neighbours; Back to the street goes out through the doors again.
 - **Contact.** The last page is the MacBook's own screen, with the contact
   details in a window and a way back to its home screen.
+- **Phones.** A phone gets its own, much smaller files, and the picture is live
+  as soon as the desk is there; the streets, the hands, the room behind you and
+  the sounds follow quietly. Each phone is timed over a few pictures and drawn as
+  sharply as it can keep up with, and rests while nothing moves.
 - **Links.** Each project has its own address, such as `/#project-safewalk`.
 - **Fallbacks.** Without WebGL2 or JavaScript, the same content is an ordinary
   page in front of a still picture. With `prefers-reduced-motion` the camera
@@ -111,6 +115,9 @@ downtown.
   - `tour.ts`: where the camera is, and what time it is, at each scroll
     position.
   - `stage.ts`: draws one frame from the desk and the city.
+  - `files.ts`, `early.ts`, `pictures.ts`, `warm.ts`: what is fetched when, and
+    made ready before it is seen. `unpack.ts`, `spread.ts`: the packed models.
+  - `pace.ts`: how sharp and how often a phone draws.
   - `flight.ts`: flights between places, into and out of a project's building,
     and the way home through the window. `follow.ts`: how the camera keeps up
     with the page while you scroll.
@@ -211,6 +218,10 @@ the top.
   then `doors.py`.
 - Clouds and time zones: `sky.py`.
 - Textures and props: `fetch_assets.py`.
+- Last, after any of these: `phone.py`. It packs the models (`pack.py` says how;
+  `components/scene/unpack.ts` puts them back) and writes the smaller files for
+  phones, `public/scene/s/`, with their list, `components/scene/lighter.ts`. It
+  needs only Python with numpy and Pillow, and a C compiler.
 
 After changing the opening view, take the `public/scene/still-*.webp` pictures
 again (day, dusk and night, wide and tall): they are shown while the city loads.

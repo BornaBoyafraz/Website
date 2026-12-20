@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { AIR, SHEEN, type AirUniforms } from "./air";
+import { Chosen, Standing, type View } from "./cull";
 import { doorAt } from "./doors";
 import { CONDO, MASONRY, type Look } from "./facade";
 
@@ -77,18 +78,29 @@ export function createLedges(walls: Wall[], air: AirUniforms, small: boolean) {
   });
 
   const trash: { dispose(): void }[] = [];
-  const make = (data: number[], base: THREE.BufferGeometry) => {
+  const listed = (data: number[]) =>
+    new Standing(new Float32Array(data), 12, (i, at) => {
+      const [ax, ay, bx, by, y, tall, deep] = data.slice(i * 12, i * 12 + 7);
+      // (as far as it reaches out from the wall, whichever way that is)
+      for (const [x, z] of [[ax, -ay], [bx, -by]]) for (const k of [-1, 1]) at(x + k * (deep + 0.3), k < 0 ? y - 0.3 : y + tall + 0.3, z + k * (deep + 0.3));
+    });
+  /** Only those picked out of the list: see cull.ts */
+  const make = (from: Standing, base: THREE.BufferGeometry) => {
     const g = new THREE.InstancedBufferGeometry();
     g.setAttribute("position", base.getAttribute("position"));
     g.setAttribute("normal", base.getAttribute("normal"));
     g.setIndex(base.getIndex());
-    const b = new THREE.InstancedInterleavedBuffer(new Float32Array(data), 12);
-    g.setAttribute("aSpan", new THREE.InterleavedBufferAttribute(b, 4, 0));
-    g.setAttribute("aBox", new THREE.InterleavedBufferAttribute(b, 4, 4));
-    g.setAttribute("aTint", new THREE.InterleavedBufferAttribute(b, 4, 8));
-    g.instanceCount = data.length / 12;
+    const some = new Chosen(from);
+    g.setAttribute("aSpan", new THREE.InterleavedBufferAttribute(some.buffer, 4, 0));
+    g.setAttribute("aBox", new THREE.InterleavedBufferAttribute(some.buffer, 4, 4));
+    g.setAttribute("aTint", new THREE.InterleavedBufferAttribute(some.buffer, 4, 8));
+    g.instanceCount = 0;
     trash.push(g);
-    return g;
+    const pick = (view: View, reach?: number) => {
+      some.fill(view, reach);
+      g.instanceCount = Math.max(1, some.count); // (see buildings.ts)
+    };
+    return { g, pick };
   };
   // a box without its back, which is always against the wall: x along, y up, z out
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0.5);
@@ -121,13 +133,17 @@ export function createLedges(walls: Wall[], air: AirUniforms, small: boolean) {
       if (kind >= ${GLASS_RAIL}. && kind < ${AWNING}.) { s = mix(.04, len - .04, position.x); z = max(0., z - .06); }
       q = vec3(s, y, z); vec2 p = a + along * s + out_ * z; n = vec3(along.x * n.x + out_.x * n.z, n.y, -(along.y * n.x + out_.y * n.z)); return vec3(p.x, aBox.x + y, -p.y);
     }`;
-  const vertexShader = `${place} out vec3 vW, vQ, vN; flat out vec4 vBox, vTint; flat out float vLen; void main() { float len; vW = ledge(vQ, vN, len); vBox = aBox; vTint = aTint; vLen = len; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`;
+  // On a phone a balcony half a kilometre away is smaller than a dot: from there on they draw back into the wall, and then they are left out
+  const FAR = small ? [620, 860] : [0, Infinity];
+  const FAR_RAIL = small ? [300, 430] : [0, Infinity];
+  const away_ = ([near, far]: number[], what: string) => (small ? `float gone = smoothstep(${near}., ${far}., distance(vW, cameraPosition)); ${what}` : "");
+  const vertexShader = (drawBack: string) => `${place} out vec3 vW, vQ, vN; flat out vec4 vBox, vTint; flat out float vLen; void main() { float len; vW = ledge(vQ, vN, len); ${drawBack} vBox = aBox; vTint = aTint; vLen = len; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);${small ? " if (gone > .9) gl_Position = vec4(2., 2., 2., 1.);" : ""} }`;
   const io = "in vec3 vW, vQ, vN; flat in vec4 vBox, vTint; flat in float vLen; out vec4 color;";
   const solidMaterial = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     side: THREE.DoubleSide,
     uniforms: { ...air },
-    vertexShader,
+    vertexShader: vertexShader(away_(FAR, "vec2 to = normalize(aSpan.zw - aSpan.xy); vW -= vec3(to.y, 0., to.x) * vQ.z * gone;")),
     fragmentShader: /* glsl */ `
       ${AIR} ${io}
       void main() {
@@ -145,7 +161,7 @@ export function createLedges(walls: Wall[], air: AirUniforms, small: boolean) {
     side: THREE.DoubleSide,
     alphaToCoverage: true,
     uniforms: { ...air },
-    vertexShader,
+    vertexShader: vertexShader(away_(FAR_RAIL, "vW.y -= vQ.y * gone;")),
     fragmentShader: /* glsl */ `
       ${AIR} ${SHEEN} ${io}
       void main() {
@@ -159,8 +175,20 @@ export function createLedges(walls: Wall[], air: AirUniforms, small: boolean) {
   const shape = new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: `${place} void main() { vec3 q, n; float len; gl_Position = projectionMatrix * viewMatrix * vec4(ledge(q, n, len), 1.); }`, fragmentShader: "void main() { gl_FragColor = vec4(1.); }" });
   trash.push(solidMaterial, railMaterial, shape);
 
-  const solids = make(solid, box);
-  const meshes = [new THREE.Mesh(solids, solidMaterial), new THREE.Mesh(make(rails, rail), railMaterial)];
+  const solids = listed(solid);
+  const seen = make(solids, box);
+  const railings = make(listed(rails), rail);
+  const shading = make(solids, box);
+  const meshes = [new THREE.Mesh(seen.g, solidMaterial), new THREE.Mesh(railings.g, railMaterial)];
   meshes[1].renderOrder = 12;
-  return { meshes, casters: [new THREE.Mesh(solids, shape)], dispose: () => trash.forEach((x) => x.dispose()) };
+  return {
+    meshes,
+    casters: [new THREE.Mesh(shading.g, shape)],
+    see(sight: View) {
+      seen.pick(sight, FAR[1]);
+      railings.pick(sight, FAR_RAIL[1]);
+    },
+    shade: (beam: View) => shading.pick(beam),
+    dispose: () => trash.forEach((x) => x.dispose()),
+  };
 }

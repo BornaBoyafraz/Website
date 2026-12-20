@@ -49,6 +49,8 @@ export function createWires(streets: Street[], air: AirUniforms) {
       void main() {
         vec3 p = mix(aFrom, aTo, position.x), to = p - cameraPosition; float d = length(to), px = d * .0011 / projectionMatrix[1][1] * 1.2, w = max(.011, px);
         vFade = min(1., .011 / w * 1.35) * smoothstep(420., 180., d); vW = p + normalize(cross(aTo - aFrom, to)) * position.y * w; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
+        // (past where they fade out there is nothing to draw: most of the city's wires, most of the time)
+        if (min(distance(aFrom, cameraPosition), distance(aTo, cameraPosition)) > 420.) gl_Position = vec4(2., 2., 2., 1.);
       }`,
     fragmentShader: /* glsl */ `${AIR} in vec3 vW; in float vFade; out vec4 color; void main() { if (vFade < .02) discard; color = vec4(haze(vec3(.012) * uAround[0] + .002, vW), vFade * .9); }`,
   });

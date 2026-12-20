@@ -3,6 +3,7 @@ import { AIR, SHEEN, type AirUniforms } from "./city/air";
 import { signSpots, type SignInput } from "./boards";
 import { DOOR_SITES, type DoorSite } from "@/lib/doorSites";
 import { SIGN_SITES } from "@/lib/signSites";
+import { once } from "./sheet";
 
 /**
  * A way in for every project: a stone and steel portal on the building its sign hangs from, with
@@ -210,7 +211,7 @@ function words(projects: SignInput[], font: string, small: boolean) {
     g.font = `${each}px ${font}`;
     lines.forEach((l, j) => g.fillText(l, x + w / 2, y + 82 + (j - (lines.length - 1) / 2) * each * 1.12));
   });
-  const t = new THREE.CanvasTexture(c);
+  const t = once(new THREE.CanvasTexture(c));
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 8;
   return t;

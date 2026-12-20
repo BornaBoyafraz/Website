@@ -162,14 +162,16 @@ export type Watch = {
   now(): Now;
   /** Just the clock, cheaply, to the second */
   hours(): number;
+  /** Ask the browser where they are, if that was to wait */
+  locate(): void;
   stop(): void;
 };
 
 const KEPT = "visitor-place";
 const round = (v: number, step: number) => Math.round(v / step) * step;
 
-/** Follow the time and the weather. `changed` is called when the weather arrives or turns. */
-export function watch(changed: () => void): Watch {
+/** Follow the time and the weather. `changed` is called when the weather arrives or turns. `later`: the browser is only asked where they are when told to. */
+export function watch(changed: () => void, later = false): Watch {
   const query = new URLSearchParams(location.search);
   const asked = query.get("at");
   const sample = SAMPLES[query.get("sky") ?? ""];
@@ -248,7 +250,7 @@ export function watch(changed: () => void): Watch {
       { enableHighAccuracy: false, maximumAge: 30 * 60 * 1000, timeout: 20000 }
     );
   };
-  locate();
+  if (!later) locate();
   ask();
   const timer = setInterval(() => !document.hidden && ask(), 15 * 60 * 1000);
 
@@ -258,6 +260,7 @@ export function watch(changed: () => void): Watch {
       return { hours: clockIn(zone, at), ...heavens(at, place), ...season(at, place.lat), weather };
     },
     hours: () => clockIn(zone, new Date(Date.now() + shift)),
+    locate,
     stop() {
       over = true;
       clearInterval(timer);

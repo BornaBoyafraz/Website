@@ -1,10 +1,12 @@
 import * as THREE from "three";
 import type { CityProject } from "@/lib/cityProjects";
 import { signPlace, signSpots, type Sign } from "./boards";
+import { createPace, sharpest } from "./pace";
 import { printPage } from "./print";
 import { blend, lightAt, type Light } from "./sky/light";
 import { watch } from "./sky/now";
 import { blend as blendMoments, drink, fetchCoffee, flight, into, outOf, type Flight } from "./flight";
+import { sparing } from "./files";
 import { follow, gliding, type Eye, type Glide } from "./follow";
 import { createSounds, type SoundName } from "./sound";
 import type { Hole } from "./film";
@@ -79,7 +81,12 @@ export type Hooks = {
   section(id: SectionId): void;
   openLaptop(): void;
   closeLaptop(): void;
+  /** The live picture is there */
   ready(): void;
+  /** And there is a city to go out into: on a phone a moment later */
+  open(): void;
+  /** The graphics were taken away: phones do that to a page in the background, to have the room for another */
+  lost(): void;
   flat(error: unknown): void;
 };
 export type Run = {
@@ -110,7 +117,8 @@ const EMPTY = "Get more coffee";
 const SHINE: Record<string, [number, number, number]> = { about: [0.8, 0.82, 0.86], contact: [0.8, 0.82, 0.86], "": [0.09, 0.062, 0.048] };
 const DARK: [number, number, number] = [0.07, 0.06, 0.08];
 
-export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: string): Run {
+/** `again`: it has been running on this page already, and goes on from where it was */
+export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: string, again = false): Run {
   const { canvas } = parts;
   const root = document.documentElement;
   const still = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -159,19 +167,38 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       ([u, v]) => new THREE.Vector3(b.x + (rx * u * b.wide) / 2, b.up + v * b.tall, -b.y + (rz * u * b.wide) / 2)
     );
   };
-  const pixelRatio = () =>
-    Math.min(window.devicePixelRatio || 1, layout.portrait || layout.w < 820 ? 1.5 : layout.w > 1800 ? 1.15 : 1.4) * quality;
+  const usual = () => (layout.portrait || layout.w < 820 ? 1.5 : layout.w > 1800 ? 1.15 : 1.4);
+  const pixelRatio = () => Math.min(window.devicePixelRatio || 1, usual()) * quality;
+  /** On a phone: how sharp and how often it can draw (made once the layout is known) */
+  let phone: ReturnType<typeof createPace> | null = null;
+  /** At the desk it may be sharper than out in the city */
+  let sharpFor: "home" | "out" = "home";
+  /** (a narrow window on a big screen can be pulled wide: then it gets no more dots than a page of that size) */
+  const finest = () => sharpest(window.devicePixelRatio || 1, layout.w * layout.h, usual());
+  const fitTo = (s: Stage, ratio: number) => s.resize(layout.w, layout.h, Math.min(ratio, finest()), Math.min(phone!.most, finest()));
+  const fitStage = (s: Stage) => (phone ? fitTo(s, phone.state[sharpFor]) : s.resize(layout.w, layout.h, pixelRatio()));
 
   let printing = 0;
+  /** Whether the first picture is there: nothing is printed before that */
+  let live = false;
   const printBoards = () => {
     clearTimeout(printing);
     printing = window.setTimeout(async () => {
+      if (small && !live) return;
       for (const id of BOARDS) {
         const el = parts.boards[id];
         if (!el) continue;
-        await Promise.allSettled(Array.from(el.querySelectorAll("img"), (img) => img.decode()));
+        await Promise.allSettled(
+          Array.from(el.querySelectorAll("img"), (img) => {
+            // (off the screen it would wait to be scrolled to)
+            img.loading = "eager";
+            return img.decode();
+          })
+        );
         if (stopped || !stage) return;
-        stage.print(id, printPage(el, Math.min(2, 1280 / Math.max(1, el.offsetWidth))));
+        const print = () => stage?.print(id, printPage(el, Math.min(2, 1280 / Math.max(1, el.offsetWidth))));
+        if (small) await stage.turn(print, true);
+        else print();
       }
     }, 60);
   };
@@ -180,6 +207,8 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     const w = root.clientWidth;
     const h = canvas.clientHeight || window.innerHeight;
     const portrait = w / h < 0.9;
+    // (a phone turned on its side has a page of another length: the same place in it is somewhere else)
+    const turned = stage && phone && sized.w && w !== sized.w ? { y: eye.y, tops: { ...tops } } : null;
     root.classList.toggle("portrait", portrait);
     const boards = {} as Record<BoardId, Board>;
     const share = {} as Record<BoardId, number>;
@@ -225,20 +254,37 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     }
     sized = { w, h };
     if (!stage) preview?.();
+    if (turned) {
+      const i = Math.max(0, SECTIONS.findLastIndex((id) => turned.tops[id] <= turned.y + 1));
+      const [id, after] = [SECTIONS[i], SECTIONS[i + 1]];
+      const into = turned.y - turned.tops[id];
+      const y = Math.min(tops[id] + (after ? (into / Math.max(1, turned.tops[after] - turned.tops[id])) * (tops[after] - tops[id]) : into), root.scrollHeight - window.innerHeight);
+      glide = null;
+      lastY = eye.y = y;
+      eye.speed = 0;
+      window.scrollTo({ top: y, behavior: "instant" });
+    }
   };
   measure();
+  /** A phone, or a window no larger than one */
+  const small = layout.portrait || layout.w < 820 || touch.matches;
+  if (small) phone = createPace(finest());
 
   /* Start where the link points, or where the reader was before a reload. The page only got its
      full height a moment ago, so the browser's own jump went to the wrong place. */
   const PLACE = "city-place";
   const linked = SECTIONS.find((id) => location.hash === `#${id}`);
   const how = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type;
-  const saved = how === "reload" || how === "back_forward" ? Number(sessionStorage.getItem(PLACE)) : 0;
+  const saved = again || how === "reload" || how === "back_forward" ? Number(sessionStorage.getItem(PLACE)) : 0;
   const begin = () => window.scrollTo({ top: saved ? saved * layout.h : linked ? tops[linked] : 0, behavior: "instant" });
-  begin();
-  let moved = false;
+  // (someone who has begun to scroll while the page was loading stays where they are)
+  let moved = !again && how === "navigate" && !linked && window.scrollY > 2;
+  if (!moved) begin();
   const remember = () => sessionStorage.setItem(PLACE, String(window.scrollY / layout.h));
   window.addEventListener("pagehide", remember);
+  // (a phone that needs the room ends a page in the background without another word)
+  const leaving = () => document.hidden && remember();
+  document.addEventListener("visibilitychange", leaving);
 
   const observer = new ResizeObserver(measure);
   observer.observe(document.body);
@@ -306,6 +352,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     if (!glide && Math.abs(y - lastY) > 0.5) {
       heading = Math.sign(y - lastY);
       quiet = performance.now();
+      eager = null; // (on their way by themselves)
     }
     lastY = y;
   };
@@ -316,19 +363,25 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     if (Math.abs(at - eye.y) > layout.h * 0.12) return;
     const { stops } = marks;
     if (stops.some((s) => at >= s.from - 1.5 && at <= s.to + 1.5)) return;
+    // (the end of the page is a stop too: a phone's address bar can leave it a few dots short of the last one)
+    if (at >= root.scrollHeight - window.innerHeight - 1.5) return;
     const next = stops.findIndex((s) => s.from > at);
     const i = next < 0 ? stops.length - 1 : next;
     const ahead = stops[i];
     const behind = stops[Math.max(0, i - 1)];
-    const on = heading > 0;
-    const to = on ? ahead.from : behind.to;
+    // (past the last stop there is only the way back to it: there a page bounces off its end, or grows as the address bar goes)
+    const on = heading > 0 || next < 0;
+    // (no further than the page goes: with a phone's address bar drawn in, the last stop lies a little beyond its end)
+    const to = Math.min(on ? ahead.from : behind.to, root.scrollHeight - window.innerHeight);
     // the way there, and how much of it is left
     const leg = Math.max(1, ahead.from - behind.to);
     const left = Math.abs(to - at) / leg;
     glideTo(to, Math.max(0.55, ahead.seconds * Math.pow(left, 0.55)), since);
   };
   const hold = (e: Event) => {
-    held = e.type !== "pointerup" && e.type !== "pointercancel" && e.type !== "touchend" && e.type !== "touchcancel";
+    // (a phone takes the pointer away as soon as the page moves with the finger, which is still on the glass: only its touches count)
+    if ("touches" in e) held = (e as TouchEvent).touches.length > 0;
+    else if ((e as PointerEvent).pointerType !== "touch") held = false;
     if (e.type === "touchstart") stopGlide();
     quiet = performance.now();
   };
@@ -445,7 +498,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     arrived();
     if (stage && light) turning = { from: light, at: performance.now() };
     lightRead = -1e9;
-  });
+  }, small);
   let words = "";
   const lightUp = (now: number, jump: boolean) => {
     const due = now - lightRead > 20000;
@@ -571,6 +624,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   let laying = 0;
   /** Where you stand in the room just now */
   let spot: { x: number; y: number; z: number; turn: number; tilt: number; fov: number } | null = null;
+  let spotDone = false;
   /** What hangs in the gallery: this project's print, in its own light */
   const hang = (s: Sign) => {
     const p = projects.find((q) => q.id === s.id)!;
@@ -623,7 +677,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   let now3: Moment | null = null;
 
   /* the window, the chair and the mug make their sounds as they happen */
-  const sounds = createSounds();
+  const sounds = createSounds(small);
   type Heard = Record<"hand" | "open" | "grab" | "chair" | "sip" | "knob" | "door" | "carry" | "pour" | "carafe" | "step" | "land" | "gate" | "eye", number>;
   let stepSound = 0;
   let heard: Heard | null = null;
@@ -670,8 +724,48 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
     }
   };
 
+  /* On a phone nothing is drawn more often than it needs: thirty times a second while you sit at the desk or read a
+     board, and hardly at all behind a project's page. Whatever is touched, or scrolls, wakes it at once. */
+  let rest = 0;
+  const WAKES = ["pointerdown", "pointermove", "touchstart", "touchmove", "click", "wheel", "keydown", "scroll", "resize", "popstate", "hashchange", "focusin"];
+  const wake = (e: Event) => {
+    // (a page read in the gallery is scrolled over a picture that stands still)
+    if (rest < 200 || !/touch|scroll|pointer|wheel/.test(e.type)) phone?.wake(performance.now());
+  };
+  for (const e of WAKES) window.addEventListener(e, wake, { passive: true, capture: true });
+  /** What one picture takes, ms. The processor is at work on the next one while the graphics chip still draws this one: half its time is free. */
+  const time = (s: Stage, picture: Parameters<Stage["draw"]>[0]) => {
+    s.wait();
+    const from = performance.now();
+    s.draw(picture);
+    const told = performance.now();
+    s.wait();
+    return performance.now() - from - (told - from) / 2;
+  };
+  /** A phone is timed over a few pictures of the desk and of the city, once everything in them is there; and, unless it
+   * did as well as can be, once more when it has had a moment's rest: whatever else it was busy with only made it seem slower */
+  let timings = 2;
+  /** (not while everything else is still being made ready: see `settled`) */
+  let timeAgain = Infinity;
+  /** Whether all of the city is there: at the desk a phone starts without the streets */
+  let whole = false;
+  const fit = () => {
+    const s = stage;
+    if (!phone || !s || !light) return;
+    const desk = marks.route.at(0), city = marks.route.at(marks.vista);
+    let was = 0;
+    phone.measure((home, ratio, shed) => {
+      if (ratio !== was) fitTo(s, (was = ratio));
+      s.shed(shed);
+      // (the display and the mug as they are: their light on the desk would have to be made anew, and then back again)
+      return time(s, { at: home ? desk : city, lean: { x: 0, y: 0 }, lamp, puff: 0, seconds, dt: 0, dim: 1, close: 0, screen, coffee: coffeeShown, holes: [null, null] });
+    });
+    s.shed(phone.state.shed);
+    fitStage(s);
+  };
   const tick = (now: number) => {
     raf = requestAnimationFrame(tick);
+    if (phone && !phone.due(now, rest)) return;
     const real = (now - last) / 1000;
     const dt = Math.min(0.05, real);
     last = now;
@@ -717,7 +811,11 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       const t = { ...doorPoint(d, to), turn: to.turn - d.turn, tilt: to.tilt, fov: to.fov };
       if (!spot || calm) spot = t;
       const k = 1 - Math.exp(-dt * 6);
-      for (const f of ["x", "y", "z", "turn", "tilt", "fov"] as const) spot[f] += (t[f] - spot[f]) * k;
+      spotDone = true;
+      for (const f of ["x", "y", "z", "turn", "tilt", "fov"] as const) {
+        spotDone &&= Math.abs(t[f] - spot[f]) < 1e-3;
+        spot[f] += (t[f] - spot[f]) * k;
+      }
       return { ...to, ...atDoor(d, spot.x, spot.y, spot.z, spot.turn, spot.tilt, spot.fov) };
     };
     if (!visiting || flying) spot = null;
@@ -859,7 +957,6 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       state.openId && !wanted ? 1 : !visiting || !within ? 0 : flying?.kind === "into" ? THREE.MathUtils.smoothstep(deep, 2.6, -doorPoint(building!, stand(visiting)).z - 0.35) : 1;
     if (Math.abs(want - cover) > 0.004 || (want !== cover && (want === 0 || want === 1))) {
       cover = want;
-      root.style.setProperty("--inside", cover.toFixed(3));
       root.classList.toggle("in-building", cover > 0.98);
     }
     // the picture on the wall is the page's own; and without the room the page stands on its own ground
@@ -942,15 +1039,44 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
         const on = hot ? 1.5 : state.matches(p) ? 1 : 0.02;
         s.power.value = calm ? on : mix(on, s.power.value, Math.exp(-dt * 12));
       }
-      tune(real);
-      if (resized) stage.resize(layout.w, layout.h, pixelRatio());
+      const s = stage;
+      const picture = { at, lean: head, lamp, puff, seconds, dt: calm ? 0 : dt, dim: (1 - ease(veil)) * (1 - dip), close: ease(zoom), screen, coffee: coffeeShown, holes };
+      if (phone) {
+        // (from the desk's sharpness to the city's as you get up, and back once you sit)
+        const place = indoors && !flying && zoom === 0 && (back || y < H * 0.02) ? "home" : indoors && sharpFor === "home" && !flying ? "home" : "out";
+        if (place !== sharpFor) {
+          resized ||= phone.state[place] !== phone.state[sharpFor];
+          sharpFor = place;
+        }
+      } else if (opened_) tune(real);
+      // (before this picture is drawn over it: nobody sees what a phone is timed with)
+      if (phone && whole && timings && (timings === 2 || (rest > 0 && now > timeAgain))) {
+        fit();
+        timings = phone.state.out === phone.most ? 0 : timings - 1;
+        timeAgain = Math.max(timeAgain, now + 6000);
+      }
+      if (resized) fitStage(s);
       resized = false;
-      stage.draw({ at, lean: head, lamp, puff, seconds, dt: calm ? 0 : dt, dim: (1 - ease(veil)) * (1 - dip), close: ease(zoom), screen, coffee: coffeeShown, holes });
+      s.draw(picture);
+      const changed = opened_ && phone?.tell(real, now, sharpFor === "home", rest > 0, () => time(s, { ...picture, dt: 0 }));
+      if (changed) {
+        s.shed(phone!.state.shed);
+        resized = true;
+      }
     }
 
     /* text laid over the picture */
     steady = zoom === 0 && !glide && !flying && !dipping && Math.abs(eye.speed) < 8 && trip >= 1;
     atDesk = indoors && !back && !visiting && !flying && y < H * 0.06;
+    if (phone) {
+      const poised = (zoom === 0 || zoom === 1) && !glide && !flying && !dipping && trip >= 1 && Math.abs(eye.speed) < 1 && Math.abs(window.scrollY - eye.y) < 1 && veil === 0;
+      // (the still picture has faded, the lamp is on or off, and the steam of a fresh sip is gone)
+      const settledHome = poised && indoors && !back && y < H * 0.02 && under && lamp === wantLamp && puff === 0;
+      // (a board, or the contact page back at the desk)
+      const reading = poised && !visiting && ((back && indoors) || (marks.stops.some((s) => y >= s.from - 1.5 && y <= s.to + 1.5) && BOARDS.some((id) => y > marks.seen[id][0] && y < marks.seen[id][1])));
+      const inGallery = poised && !!visiting && cover > 0.98 && stage?.gallery.settled === true && (!spot || spotDone);
+      rest = covered ? 120 : inGallery ? 240 : settledHome || reading ? 1000 / 30 : 0;
+    }
     // the way home is offered everywhere but at home
     root.classList.toggle("away", !(atDesk || indoors));
     if (layout.portrait) {
@@ -978,19 +1104,19 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       if (!el) continue;
       const p = onStreet && !visiting ? points(s.corners) : null;
       const size = p ? Math.abs(area(p)) : 0;
-      if (!p || size < 260) {
+      // (no further than a little beyond the screen: flying past a sign it would be as wide as the street, and a phone makes room for all of it)
+      const EDGE = 60;
+      const [x0, x1] = p ? [Math.max(-EDGE, Math.min(...p.map((q) => q.x)) - 4), Math.min(layout.w + EDGE, Math.max(...p.map((q) => q.x)) + 4)] : [0, 0];
+      const [y0, y1] = p ? [Math.max(-EDGE, Math.min(...p.map((q) => q.y)) - 4), Math.min(H + EDGE, Math.max(...p.map((q) => q.y)) + 4)] : [0, 0];
+      if (!p || size < 260 || x1 <= x0 || y1 <= y0) {
         el.style.pointerEvents = "none";
         el.style.transform = "translate(-9999px, 0)";
         continue;
       }
-      const xs = p.map((q) => q.x);
-      const ys = p.map((q) => q.y);
-      const x0 = Math.min(...xs) - 4;
-      const y0 = Math.min(...ys) - 4;
       el.style.pointerEvents = "auto";
       el.style.transform = `translate(${x0.toFixed(1)}px, ${y0.toFixed(1)}px)`;
-      el.style.width = `${(Math.max(...xs) - x0 + 4).toFixed(1)}px`;
-      el.style.height = `${(Math.max(...ys) - y0 + 4).toFixed(1)}px`;
+      el.style.width = `${(x1 - x0).toFixed(1)}px`;
+      el.style.height = `${(y1 - y0).toFixed(1)}px`;
       el.style.zIndex = String(Math.round(Math.min(900, size / 50)));
     }
 
@@ -1010,12 +1136,14 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   };
 
   let running = false;
+  /** Until the live picture has been shown: what draws the first one, and shows it */
+  let opening: ((t: number) => void) | null = null;
   const visibility = () => {
     cancelAnimationFrame(raf);
     if (!document.hidden && running) {
       last = performance.now();
       lightRead = -1e9;
-      raf = requestAnimationFrame(tick);
+      raf = requestAnimationFrame(opening ?? tick);
     }
   };
   document.addEventListener("visibilitychange", visibility);
@@ -1023,44 +1151,94 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   /* --------------------------------------------------------------- start */
   const lost = (e: Event) => {
     e.preventDefault();
-    hooks.flat(new Error("The graphics context was lost"));
+    remember();
+    hooks.lost();
   };
   canvas.addEventListener("webglcontextlost", lost);
   (async () => {
     try {
-      await document.fonts.load(`40px ${font}`);
-      const made = await createStage(canvas, {
-        small: layout.portrait || layout.w < 820 || touch.matches,
-        font,
-        projects: projects.map((p) => ({ id: p.id, lines: p.sign, color: p.color })),
-      });
+      // (the signs are painted with it; without it, with the next best)
+      await document.fonts.load(`40px ${font}`).catch(() => undefined);
       // a moment's grace for the weather, so the first sky is already the right one
-      await Promise.race([weather, new Promise((done) => setTimeout(done, 1500))]);
+      const grace = Promise.race([weather, new Promise((done) => setTimeout(done, 2500))]);
+      const y = window.scrollY;
+      const [made] = await Promise.all([
+        createStage(canvas, {
+          small,
+          font,
+          projects: projects.map((p) => ({ id: p.id, lines: p.sign, color: p.color })),
+          start: { at: (y > tops.index ? marks.back : marks.route).at(y), desk: marks.route.at(0), w: layout.w, h: layout.h, light: light! },
+        }),
+        grace,
+      ]);
       if (stopped) return made.dispose();
       stage = made;
       turning = null;
       sized = { w: 0, h: 0 };
       measure();
-      stage.resize(layout.w, layout.h, pixelRatio());
+      fitStage(stage);
       resized = false;
       lightUp(performance.now(), false);
       await made.warm(marks.route.at(0), () => stopped);
+      // (somebody who could not wait is out there already)
+      if (window.scrollY > layout.h * 0.25) {
+        await made.street();
+        whole = true;
+      }
       if (stopped) return;
       lightUp(performance.now(), true);
       lamp = lampOn ?? light!.lamps > 0.45 ? 1 : 0;
       if (!moved) begin();
       eye.y = window.scrollY;
       running = true;
-      raf = requestAnimationFrame((t) => {
+      let tries = 5;
+      opening = (t) => {
         last = t;
         tick(t);
+        // the still picture stays until there really is another one to take its place
+        if (!made.visible()) {
+          if (!--tries) return hooks.flat(new Error("The picture stays empty"));
+          resized = true;
+          cancelAnimationFrame(raf);
+          raf = requestAnimationFrame(opening!);
+          return;
+        }
+        opening = null;
         hooks.ready();
-      });
+        live = true;
+        const { outing, settled } = made.rest();
+        if (!small) return open();
+        printBoards();
+        // (nobody is kept in for long: what is not there by then comes while they are on their way)
+        Promise.race([outing, new Promise((done) => setTimeout(done, 5000))]).then(open);
+        outing.then(() => sounds.ahead("first"));
+        settled.then(() => {
+          if (stopped) return;
+          timeAgain = performance.now() + 1000;
+          if (!sparing()) sounds.ahead("all");
+          made.peek();
+        });
+      };
+      raf = requestAnimationFrame(opening);
     } catch (error) {
       if (!stopped) hooks.flat(error);
     }
   })();
 
+  /** On a phone the picture is there a moment before the rest of the city is. Whoever asks to go somewhere by then sets off as soon as it is. */
+  let opened_ = false;
+  let eager: (() => void) | null = null;
+  const open = () => {
+    if (stopped) return;
+    opened_ = whole = true;
+    // (a phone asks with a dialog over everything: not before there is something to see behind it)
+    if (small) outside.locate();
+    hooks.open();
+    // (unless they have turned to something else meanwhile)
+    const { openId, laptop } = hooks.state();
+    if (!openId && !laptop) eager?.();
+    eager = null;
+  };
   /** Out of the window to look at the city: up from the chair and open the window, then out */
   const toCity = () => (stage ? flyTo(marks.vista) : glideTo(marks.vista, 4.2));
   breakOff = (scrolled = false) => {
@@ -1087,6 +1265,7 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
   };
   /** Straight to a place along the page, and the page with it */
   const flyTo = (target: number) => {
+    if (stage && now3 && !opened_) return void (eager = () => flyTo(target));
     if (!stage || !now3 || still.matches) return window.scrollTo({ top: target, behavior: "instant" });
     if (messy(now3)) {
       return cut(() => {
@@ -1096,12 +1275,24 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       });
     }
     const to = (target > tops.index ? marks.back : marks.route).at(target);
+    // (home before there are chairs and a floor to land on, on a phone with a slow line: there at once, at the desk)
+    if (!stage.homely && inside(to) && !inside(now3)) {
+      return cut(() => {
+        flying = null;
+        now3 = { ...to };
+        arrive(target);
+      });
+    }
     glide = null;
     // already there
     if (Math.hypot(to.x - now3.x, to.y - now3.y, to.up - now3.up) < 0.3) return window.scrollTo({ top: target, behavior: "instant" });
     trip = 1; // a blend still on its way would take over again when the flight ends
     if (lastSip <= 0 || lastSip >= 4) sipSize = 0.2; // (a sip already under way is the size it was)
     flying = { path: flight(now3, to, stage.heightAt, coffee > 0.2), at: performance.now(), kind: "go" };
+    arrive(target);
+  };
+  /** The page itself is there at once; the picture may still be on its way */
+  const arrive = (target: number) => {
     lastY = target;
     window.scrollTo({ top: target, behavior: "instant" });
     eye.y = target;
@@ -1161,7 +1352,9 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       history.scrollRestoration = restoration;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      for (const e of WAKES) window.removeEventListener(e, wake, { capture: true });
       window.removeEventListener("pagehide", remember);
+      document.removeEventListener("visibilitychange", leaving);
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("wheel", stopGlide);
@@ -1174,7 +1367,6 @@ export function run(parts: Parts, hooks: Hooks, projects: CityProject[], font: s
       for (const [el, f] of seekers) el?.removeEventListener("focusin", f);
       canvas.removeEventListener("webglcontextlost", lost);
       root.classList.remove("see-through", "can-click", "portrait", "on-street", "keys", "travelling", "in-building", "on-the-wall", "no-room");
-      root.style.removeProperty("--inside");
       // give the texts back to the ordinary page
       for (const el of [parts.screen, parts.note, parts.contact, ...BOARDS.map((id) => parts.boards[id]), ...Array.from(parts.signs.values())])
         el?.removeAttribute("style");

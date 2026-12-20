@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { AIR, type AirUniforms } from "./city/air";
 import { SIGN_SITES } from "@/lib/signSites";
+import { once } from "./sheet";
 import type { Board } from "./tour";
 
 /** Steel, paper and neon: the things in the city that carry words. */
@@ -19,13 +20,52 @@ export function solid(air: AirUniforms, color: number, glow = 0) {
 
 const box = new THREE.BoxGeometry(1, 1, 1);
 
+/**
+ * Everything in a group that is made of the same stuff, joined into one: a dozen bars of steel are then one thing to
+ * draw, which a phone's processor notices. Returns the joined shapes, to be thrown away with the group.
+ */
+export function fuse(group: THREE.Object3D) {
+  group.updateMatrixWorld(true);
+  const stuff = new Map<THREE.Material, THREE.Mesh[]>();
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh) stuff.set(o.material, [...(stuff.get(o.material) ?? []), o]);
+  });
+  const back = group.matrixWorld.clone().invert();
+  const way = new THREE.Matrix4();
+  const turn = new THREE.Matrix3();
+  const v = new THREE.Vector3();
+  group.clear();
+  return Array.from(stuff, ([material, meshes]) => {
+    const P: number[] = [], N: number[] = [], U: number[] = [], I: number[] = [];
+    for (const { geometry: g, matrixWorld } of meshes) {
+      const first = P.length / 3;
+      const { position, normal, uv } = g.attributes;
+      turn.setFromMatrix4(way.multiplyMatrices(back, matrixWorld));
+      for (let i = 0; i < position.count; i++) {
+        P.push(...v.fromBufferAttribute(position, i).applyMatrix4(way).toArray());
+        N.push(...v.fromBufferAttribute(normal, i).applyMatrix3(turn).normalize().toArray());
+        U.push(uv.getX(i), uv.getY(i));
+      }
+      for (let i = 0; i < g.index!.count; i++) I.push(first + g.index!.getX(i));
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(U, 2));
+    g.setIndex(I);
+    group.add(new THREE.Mesh(g, material));
+    return g;
+  });
+}
+
 /** A billboard: steel legs, a frame, lamps on arms, and a sheet the page lays its text over. */
-export function createBillboard(air: AirUniforms, sheet: number, glow: number) {
+export function createBillboard(air: AirUniforms, sheet: number, glow: number, small = false) {
   const steel = solid(air, 0x1d2027);
   const paper = solid(air, sheet, glow);
   let printed: THREE.CanvasTexture | null = null;
   const bulb = solid(air, 0xffd9a0, 5);
   const group = new THREE.Group();
+  let joined: THREE.BufferGeometry[] = [];
   const add = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
     const o = new THREE.Mesh(box, m);
     o.scale.set(w, h, d);
@@ -56,6 +96,11 @@ export function createBillboard(air: AirUniforms, sheet: number, glow: number) {
       group.position.set(b.x, b.up, -b.y);
       group.rotation.y = -THREE.MathUtils.degToRad(b.faces - 180);
       group.updateMatrixWorld(true);
+      if (small) {
+        joined.forEach((g) => g.dispose());
+        joined = fuse(group);
+        group.updateMatrixWorld(true);
+      }
     },
     /** Corners of the sheet in the world: top left, top right, bottom right, bottom left. */
     corners(b: Board) {
@@ -67,13 +112,13 @@ export function createBillboard(air: AirUniforms, sheet: number, glow: number) {
     /** Print the sheet, so it can be read from across the neighbourhood. */
     print(picture: HTMLCanvasElement) {
       printed?.dispose();
-      printed = new THREE.CanvasTexture(picture);
+      printed = once(new THREE.CanvasTexture(picture));
       printed.colorSpace = THREE.NoColorSpace;
       printed.anisotropy = 8;
       paper.uniforms.map.value = printed;
       paper.uniforms.uPrint.value = 1;
     },
-    dispose: () => [steel, paper, bulb, printed].forEach((m) => m?.dispose()),
+    dispose: () => [steel, paper, bulb, printed, ...joined].forEach((m) => m?.dispose()),
   };
 }
 
@@ -95,12 +140,15 @@ export type Sign = {
 
 const PX = 1024;
 
-function paint(lines: string[], color: string, font: string, aspect: number) {
+/** `fine`: how many dots across, for the same sign */
+function paint(lines: string[], color: string, font: string, aspect: number, fine = PX) {
   const c = document.createElement("canvas");
-  c.width = PX;
-  c.height = Math.round(PX / aspect);
+  const [w, h] = [PX, Math.round(PX / aspect)];
+  const k = fine / PX;
+  c.width = fine;
+  c.height = Math.round(h * k);
   const g = c.getContext("2d")!;
-  const { width: w, height: h } = c;
+  g.scale(k, k);
   g.fillStyle = "#07080c";
   g.fillRect(0, 0, w, h);
   g.textAlign = "center";
@@ -122,14 +170,14 @@ function paint(lines: string[], color: string, font: string, aspect: number) {
     g.globalAlpha = 1;
   };
   g.shadowColor = color;
-  g.shadowBlur = 34;
+  g.shadowBlur = 34 * k; // (a blur is counted in dots, whatever the scale)
   tube(24, 9, 1);
   g.shadowBlur = 0;
   tube(24, 3.5, 1);
   lines.forEach((line, i) => {
     const y = h / 2 + (i - (lines.length - 1) / 2) * size * 0.96 + size * 0.04;
     g.shadowColor = color;
-    g.shadowBlur = size * 0.32;
+    g.shadowBlur = size * 0.32 * k;
     g.fillStyle = color;
     g.fillText(line, w / 2, y);
     g.shadowBlur = 0;
@@ -140,7 +188,7 @@ function paint(lines: string[], color: string, font: string, aspect: number) {
     g.fillText(line, w / 2, y);
     g.restore();
   });
-  const t = new THREE.CanvasTexture(c);
+  const t = once(new THREE.CanvasTexture(c));
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 8;
   t.generateMipmaps = true;
@@ -173,7 +221,8 @@ export function signPlace([x, y, side, wall]: (typeof SIGN_SITES)[number]) {
   return { x, y: y + side * (wall - 1.2 - wide / 2), side, wide };
 }
 
-export function hangSigns(air: AirUniforms, projects: SignInput[], font: string) {
+/** `soon` is told of the painting of each sign, and may put it off: until then the sign is dark. */
+export function hangSigns(air: AirUniforms, projects: SignInput[], font: string, small = false, soon: (paint: () => void) => void = (paint) => paint()) {
   const picked = signSpots(projects.length);
   const group = new THREE.Group();
   const trash: { dispose(): void }[] = [];
@@ -187,17 +236,21 @@ export function hangSigns(air: AirUniforms, projects: SignInput[], font: string)
     const aspect = p.lines.length > 1 ? 2.0 : p.lines[0].length > 9 ? 3.4 : 2.7;
     const tall = wide / aspect;
     const up = Math.min(top - tall - 0.6, 10.4 + ((i * 7) % 5) * 1.05);
-    const map = paint(p.lines, p.color, font, aspect);
+    const map = { value: null as THREE.Texture | null };
+    soon(() => {
+      map.value = paint(p.lines, p.color, font, aspect, small ? 640 : PX); // (on a phone none is ever larger than that)
+      trash.push(map.value);
+    });
     const power = { value: 1 };
     const face = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
-      uniforms: { ...air, map: { value: map }, uPower: power, uTint: { value: new THREE.Color(p.color) } },
+      uniforms: { ...air, map, uPower: power, uTint: { value: new THREE.Color(p.color) } },
       vertexShader: solidVertex,
       fragmentShader: `${AIR} in vec3 vW, vN; in vec2 v; uniform sampler2D map; uniform float uPower; uniform vec3 uTint; out vec4 color;
         void main() { vec3 t = pow(texture(map, v).rgb, vec3(2.2)); float lit; vec3 l = daylight(vW, normalize(vN), skySeen(vW), lit); float d = distance(vW, cameraPosition);
           color = vec4(haze(t * l * .55 + t * uPower * (.85 + 2.1 * uLamps) * smoothstep(1., 9., d), vW), 1.); }`,
     });
-    trash.push(map, face);
+    trash.push(face);
     const g = new THREE.Group();
     const front = new THREE.Mesh(plate, face);
     front.scale.set(wide, tall, 1);
@@ -226,5 +279,6 @@ export function hangSigns(air: AirUniforms, projects: SignInput[], font: string)
     );
     return { id: p.id, mesh: g, at: g.position, corners, wide, tall, side, x, power };
   });
+  if (small) trash.push(...fuse(group));
   return { group, signs, dispose: () => trash.forEach((t) => t.dispose()) };
 }
